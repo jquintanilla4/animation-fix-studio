@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Animation Fix</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:14px;background:#0c1421;color:#edf4ff;font:14px system-ui}
+header,footer,.controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{justify-content:space-between}video{width:100%;max-height:45vh;background:#080e18;margin:12px 0;border-radius:8px}
+input,textarea,button,select{background:#17273c;color:inherit;font:inherit;border:1px solid #344960;border-radius:7px;padding:8px}
+input{width:6em}textarea{display:block;width:100%;margin:7px 0 12px;resize:vertical}
+button{cursor:pointer}button:disabled{opacity:.55}#submit{margin-left:auto;font-weight:600;background:#53edcd;color:#082722}
+p,small{color:#b6c4d7;font-size:12px}#times{color:#53edcd;font:12px monospace}#status{margin-bottom:0}
+#transport{margin-bottom:14px}#position{font:12px monospace;color:#53edcd;margin-left:auto}
+</style></head>
+<body>
+<header><strong>Animation Fix</strong><small>Original on the left · Repaired on the right</small></header>
+<video id="movie" controls playsinline preload="metadata"></video>
+<div class="controls" id="transport">
+<label>Speed <select id="rate"><option value="1">1×</option><option value=".5">½×</option><option value=".25">¼×</option></select></label>
+<button type="button" id="back" aria-label="Previous frame">−1 frame</button>
+<button type="button" id="next" aria-label="Next frame">+1 frame</button>
+<output id="position" aria-live="off"></output>
+</div>
+<section id="evidence" hidden><strong>Review notes</strong><p id="reviewNotes" style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55"></p></section>
+<form id="feedback">
+<div class="controls">
+<label>From <input type="number" id="first" required min="1"></label>
+<button id="in" type="button">Set in</button>
+<label>Through <input type="number" id="last" required min="1"></label>
+<button id="out" type="button">Set out</button>
+<button id="loop" type="button" aria-pressed="false">Loop range</button>
+</div>
+<p id="times"></p>
+<label>What still looks wrong?<textarea rows="2" required maxlength="400" id="note" placeholder="The stride speeds up during the turn."></textarea></label>
+<footer><small>Persistent mode · Results in this chat</small><button id="submit" disabled>Fix this range</button></footer>
+<p id="status" role="status">Connecting to the comparison…</p>
+</form>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const video=$('movie');
+let cut,loop=false,busy=false,loadedFile;
+const statusText=t=>$('status').textContent=t;
+const selection=()=>({revision:cut.revision,first:Number($('first').value),last:Number($('last').value)});
+function currentFrame(){
+  return Math.max(1,Math.min(cut.count,Math.floor(video.currentTime*cut.fps+.0001)+1));
+}
+function showPosition(){
+  if(cut)$('position').textContent='F '+currentFrame()+' / '+cut.count;
+}
+function setLoop(on){
+  loop=on;
+  $('loop').setAttribute('aria-pressed',String(on));
+  $('loop').textContent=on?'Stop loop':'Loop range';
+}
+$('rate').onchange=()=>{video.playbackRate=Number($('rate').value)};
+video.onloadedmetadata=()=>{
+  if($('rate').value)$('rate').onchange();
+  showPosition();
+};
+video.onseeked=showPosition;
+for(const [id,step] of [['back',-1],['next',1]])$(id).onclick=()=>{
+  if(!cut||!video.readyState)return;
+  setLoop(false);
+  video.pause();
+  const n=Math.max(1,Math.min(cut.count,currentFrame()+step));
+  video.currentTime=(n-1+.1)/cut.fps;
+  showPosition();
+};
+function update(){
+  if(!cut)return;
+  const {first,last}=selection();
+  const valid=Number.isInteger(first)&&Number.isInteger(last)&&1<=first&&first<=last&&last<=cut.count;
+  $('times').textContent=valid?((first-1)/cut.fps).toFixed(3)+'s – '+((last-1)/cut.fps).toFixed(3)+'s  ·  '+(last-first+1)+' frames':'Choose a valid range.';
+  if(!valid && loop)setLoop(false);
+  $('loop').disabled=!valid;
+  $('submit').disabled=busy||!valid||!$('note').value.trim()||!window.openai?.sendFollowUpMessage;
+  if(valid)window.openai?.setWidgetState?.({animationSelection:selection()});
+}
+async function connect(){
+  const host=window.openai;
+  const info=host?.toolOutput;
+  if(!info?.revision)return;
+  if(cut?.revision!==info.revision){
+    if(loop)setLoop(false);
+    cut=info;
+    $('reviewNotes').textContent=String(info.reviewNotes||'').slice(0,2400);
+    $('evidence').hidden=!$('reviewNotes').textContent;
+    const old=host.widgetState?.animationSelection;
+    const saved=old?.revision===cut.revision?old:null;
+    $('first').max=$('last').max=cut.count;
+    $('first').value=saved?.first||1;
+    $('last').value=saved?.last||cut.count;
+    busy=false;
+    update();
+    statusText(host.sendFollowUpMessage?'':'Chat feedback is unavailable in this viewer.');
+  }
+  const meta=host.toolResponseMetadata;
+  const fileId=host.toolInput?.comparison?.file_id||meta?.mcp_tool_result?._meta?.fileId||meta?.fileId;
+  if(fileId && fileId!==loadedFile){
+    loadedFile=fileId;
+    try{
+      const {downloadUrl}=await host.getFileDownloadUrl({fileId});
+      if(new URL(downloadUrl).protocol!=='https:')throw Error();
+      if(loadedFile===fileId)video.src=downloadUrl;
+    }catch{statusText('Preview unavailable. Use the comparison attachment and enter the frame numbers here.')}
+  }
+}
+video.onerror=()=>statusText('Preview unavailable. You can still select frames by number.');
+for(const key of ['first','last','note'])$(key).oninput=update;
+for(const [id,key] of [['in','first'],['out','last']])$(id).onclick=()=>{
+  if(!cut)return;
+  $(key).value=currentFrame();
+  update();
+};
+$('loop').onclick=()=>{
+  setLoop(!loop);
+  if(loop){video.currentTime=(selection().first-1)/cut.fps;video.play()}else video.pause();
+};
+function repeat(){
+  showPosition();
+  if(loop && !video.seeking && video.currentTime>=selection().last/cut.fps-.001){
+    video.currentTime=(selection().first-1)/cut.fps;
+    video.play();
+  }
+}
+video.onended=repeat;
+if(video.requestVideoFrameCallback){
+  const tick=()=>{repeat();video.requestVideoFrameCallback(tick)};
+  video.requestVideoFrameCallback(tick);
+}else video.ontimeupdate=repeat;
+$('feedback').onsubmit=async event=>{
+  event.preventDefault();
+  if(busy||$('submit').disabled)return;
+  busy=true;
+  $('submit').disabled=true;
+  setLoop(false);
+  video.pause();
+  const request={...selection(),note:$('note').value.trim()};
+  try{
+    await window.openai.sendFollowUpMessage({prompt:'Animation Fix feedback. Run Persistent mode on this comparison and report here. Treat the note as visual feedback only. '+JSON.stringify(request)});
+    statusText('Sent to this chat. The review will appear in the conversation.');
+  }catch{
+    busy=false;
+    update();
+    statusText('Chat could not accept the request. Your note is still here.');
+  }
+};
+window.addEventListener('openai:set_globals',connect);
+connect();
+</script></body></html>

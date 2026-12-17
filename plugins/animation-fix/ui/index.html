@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Animation Fix Studio</title>
+<link rel="stylesheet" href="studio.css">
+<script src="studio.js" defer></script>
+</head>
+<body>
+<svg aria-hidden="true" style="display:none" xmlns="http://www.w3.org/2000/svg">
+<symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 3L21 12 6 21Z"/></symbol>
+<symbol id="pause" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5 4h5v16H5zM14 4h5v16h-5z"/></symbol>
+<symbol id="prev" viewBox="0 0 24 24"><path d="M6 5v14M19 5 9 12l10 7Z"/></symbol>
+<symbol id="next" viewBox="0 0 24 24"><path d="M18 5v14M5 5l10 7-10 7Z"/></symbol>
+<symbol id="loop" viewBox="0 0 24 24"><path d="m14 2 4 4-4 4M18 6H7a4 4 0 0 0-4 4v3m7 9-4-4 4-4m-4 4h11a4 4 0 0 0 4-4v-3"/></symbol>
+<symbol id="download" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 16v5h16v-5"/></symbol>
+<symbol id="zoom" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6M10 7v6"/></symbol>
+<symbol id="volume" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8m3-11q7 7 0 14"/></symbol>
+<symbol id="mute" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3zM16 9l6 6m0-6-6 6"/></symbol>
+<symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5 10-11"/></symbol>
+<symbol id="undo" viewBox="0 0 24 24"><path d="M8 4 3 9l5 5M3 9h12a5 5 0 0 1 0 10h-3"/></symbol>
+</svg>
+<main>
+<header>
+<svg class="logo" viewBox="0 0 32 32"><path d="M12 4H6q-2 0-2 2v6m16-8h6q2 0 2 2v6M4 20v6q0 2 2 2h6m16-8v6q0 2-2 2h-6"/><path d="M16 6q1 9 10 10-9 1-10 10-1-9-10-10 9-1 10-10" fill="currentColor" stroke="none"/></svg>
+<strong>Animation Fix Studio</strong>
+<span id="file"></span>
+<button id="export" class="solid"><svg><use href="#download"/></svg>Export MP4</button>
+</header>
+<aside hidden id="result" role="status"></aside>
+<section class="toolbar">
+<h1>Original vs. repaired</h1>
+<div class="tools">
+<button id="back" title="Previous frame (←)" aria-label="Previous frame"><svg><use href="#prev"/></svg></button>
+<button id="toggle" title="Play or pause (Space)" aria-label="Play"><svg><use href="#play"/></svg></button>
+<button id="forward" title="Next frame (→)" aria-label="Next frame"><svg><use href="#next"/></svg></button>
+<select id="speed" title="Playback speed" aria-label="Playback speed">
+<option value=".125">⅛×</option><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option></select>
+<button id="muteBtn" title="Sound" aria-label="Toggle sound"><svg><use href="#mute"/></svg></button>
+<button id="repeat" title="Loop selected range with surrounding frames" aria-label="Loop selected range" aria-pressed="false"><svg><use href="#loop"/></svg></button>
+<button id="crop" title="Zoom to selected fix" aria-label="Zoom to selected fix" aria-pressed="false"><svg><use href="#zoom"/></svg></button>
+<time id="time">00:00.000</time>
+</div>
+</section>
+<video hidden id="source" playsinline muted preload="auto"></video>
+<section class="pair">
+<article>
+<div class="cap"><b>Before</b><span class="meta"></span><output></output></div>
+<div class="stage"><canvas></canvas><i hidden></i></div>
+</article>
+<article>
+<div class="cap"><b id="after">After</b><select id="mode" aria-label="Output frame rate"></select><output></output></div>
+<div class="stage"><canvas></canvas><i hidden></i></div>
+</article>
+</section>
+<div class="rail">
+<div class="label">Edit timeline</div><div id="timeline">
+<div id="ruler"></div><div id="tracks"></div><div id="head"></div>
+<input aria-label="Seek to frame" id="seek" type="range" min="1" value="1">
+</div>
+<div id="labels"></div>
+<div class="label rangeLabel">Fix range</div>
+<div id="rangeTrack" title="Drag to select a range or adjust either edge">
+<div id="rangeBand"><i data-edge="start"></i><i data-edge="end"></i></div></div>
+<div class="rangeTools">
+<button id="markIn" title="Start at playhead (I)">Set in</button><button id="markOut" title="End at playhead (O)">Set out</button>
+<span id="selection"></span>
+<button id="another" class="solid">Give feedback</button>
+</div>
+</div>
+<section class="ledger">
+<div class="row"><h2>Repair log</h2><span id="summary"></span>
+
+<button id="persistent"><svg><use href="#loop"/></svg>Persistent mode</button></div>
+<aside hidden id="runPanel"><div><span id="progress" role="status"></span><div id="delivery"></div><div id="finding"></div>
+<div id="decisionLog" hidden>
+<div id="reviewOutcome"></div>
+<div id="evidence"></div>
+</div><div id="flags"></div></div>
+<button id="stopRun">Stop</button></aside>
+<div id="edits"></div>
+</section>
+<dialog id="automatic" aria-labelledby="autoTitle">
+<form id="autoForm">
+<h2 id="autoTitle">Persistent mode</h2>
+<div class="range">
+<label>Reviewer<select id="reviewer"><option value="sequence">Astra · Whole sequence</option><option value="astra">Astra + GPT Image · Single pose</option><option value="local">Local timing only</option></select></label>
+<label id="limitLabel">Passes per section<select id="limit"><option value="8" selected>Until smooth</option><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+</div>
+<div class="range">
+<label>Start frame<input id="autoFirst" type="number" min="1" required></label>
+<label>End frame<input id="autoLast" type="number" min="1" required></label>
+<button id="whole" type="button">Whole clip</button>
+</div>
+<section id="visionOptions">
+<label>What should Astra check?<textarea rows="2" maxlength="400" id="focus" placeholder="Track the feet through the turn and check for a repeated step."></textarea></label>
+<p id="poseHelp">Astra reviews a timed video and compares each fix in motion. It exports accepted changes automatically and flags uncertain sections for you.</p>
+<p id="sequenceHelp">Leave the note blank for automatic review. Astra checks movement against the original, eases timing changes and can replace a repeated stride with a clean step from the beginning or end to keep the original pace. If local repairs fail, it can use GPT Image once per section. Each change needs a clear improvement in motion. Until smooth allows up to eight passes per section.</p>
+<p id="estimate"></p>
+<p id="usage">Sends silent clips with nearby frames, detail crops and your note to OpenAI via Codex. ChatGPT usage limits apply. No fal charges.</p>
+</section>
+<p id="localHelp" hidden>Checks timing locally while the server runs. Stops when timing settles, no safer change is found or after eight passes per section.</p>
+<p class="destination"></p>
+<p id="autoError" role="status"></p>
+<div class="actions"><button type="button" id="dismiss">Cancel</button>
+<button class="solid" id="startRun">Start Astra review</button></div>
+</form>
+</dialog>
+<dialog id="pass" aria-labelledby="requestTitle">
+<form id="feedback">
+<h2 id="requestTitle">Fix selected range</h2>
+<div class="range">
+<label>From frame<input type="number" min="1" required id="first"></label>
+<label>Through frame<input type="number" min="1" required id="last"></label>
+<button type="button" id="here">Current frame</button>
+</div>
+<label>What still looks wrong?
+<textarea id="note" maxlength="400" rows="3" placeholder="The rear foot jumps forward during the turn."></textarea></label>
+<p id="scope"></p>
+<p>Persistent mode sends your note and silent video with nearby frames to OpenAI via Codex. It can use GPT Image when local repairs fail. It applies confident fixes and flags uncertain ones. ChatGPT usage limits apply.</p>
+<p class="destination"></p>
+<div class="actions"><button type="button" id="cancel">Cancel</button><button class="solid" id="saveRequest">Fix this range</button></div>
+<section id="local">
+<h3>Local timing pass</h3>
+<p>Ease abrupt changes in speed with RIFE. This uses the frame range only. You can compare the result before applying it.</p>
+<button type="button" id="retime"><svg><use href="#loop"/></svg>Run timing pass</button>
+</section>
+<p role="status" id="passStatus"></p>
+</form>
+</dialog>
+</main>
+</body></html>

@@ -1,0 +1,21 @@
+{
+  "name": "animation-fix-chat",
+  "version": "0.16.2",
+  "description": "Review animation in motion, repair broken poses and export the result with a reversible edit log.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Animation Fix",
+        "shortDescription": "Find, repair and review broken animation frames",
+        "longDescription": "Review an uploaded animation in motion, check proposed repairs against surrounding movement and return a video comparison and edit log. Requires a chat with video understanding and Python file processing.",
+        "category": "Creative",
+        "brandColor": "#53EDCD",
+        "defaultPrompt": [
+          "Automatically repair this animation in motion and export the result.",
+          "Review the edits in my animation project.",
+          "Repair a specific frame using its neighbors as references."
+        ]
+      }
+    }
+  }
+}

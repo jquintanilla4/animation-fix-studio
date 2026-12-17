@@ -1,0 +1,12 @@
+{
+  "name": "animation-studio",
+  "interface": { "displayName": "Animation Studio" },
+  "plugins": [
+    {
+      "name": "animation-fix",
+      "source": { "source": "local", "path": "./plugins/animation-fix" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Creative"
+    }
+  ]
+}
