@@ -189,3 +189,7 @@ node tests/review_card.js
 The current engine targets local macOS or Linux, constant-rate SDR video with even dimensions, and a Chromium browser supporting H.264. The exported video is re-encoded as H.264. The first audio stream is copied for AAC or encoded to AAC otherwise. Additional tracks and subtitles are omitted. The player uses a proxy and full-resolution repair images. Use the exported file for final color checks.
 
 A single edit covers each affected frame. Group interacting fixes into one proposal. Scene changes, complex occlusion, intentionally exaggerated poses, and large perspective changes need visual judgment. The pose transfer helper assumes an isolated high-contrast subject and simple background. No detector can guarantee an artifact-free result. Keep project folders local because they can contain source videos, frames and previews.
+
+## License
+
+Animation Fix Studio is available under the [MIT License](LICENSE).

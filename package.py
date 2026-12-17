@@ -8,6 +8,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 def bundle(name, files, base=Path('.'), remote=None):
     with ZipFile(name,'w',compression=ZIP_DEFLATED) as out:
+        out.write('LICENSE', 'LICENSE')
         for path in sorted(files):
             if path.is_symlink():
                 raise ValueError(path)
