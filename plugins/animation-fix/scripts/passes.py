@@ -1,13 +1,15 @@
 """Explicit review requests and reversible local timing passes."""
-from pathlib import Path
+import re
 
 import cv2 as cv
 import numpy as np
 
 from studio import frames, load, require, small, store_edit, update
-from smooth import interpolator
+from smooth import interpolator, model_path
 
-MODEL=Path('.models/rife.onnx').resolve()
+MODEL=model_path()
+ROUND_LIMIT=4
+PERSISTENT_LIMIT=8
 
 
 def selection(m,data):
@@ -21,7 +23,33 @@ def request_pass(m,data):
     span=selection(m,data)
     note=data.get('note')
     require(isinstance(note,str) and 0<len(note.strip())<=400,'Describe the problem in 1–400 characters.')
-    return dict(span,focus=note.strip(),mode='sequence' if span['end']-span['start']>=3 else 'astra')
+    if data.get('source')=='chat' and data.get('persistent') is True:
+        span['persistent']=True
+    mode='sequence' if span['end']-span['start']>=3 else 'astra'
+    eye = r'(?:eyes?|iris(?:es)?|pupils?)'
+    appearance = (r'(?:shine|bright\w*|reflect\w*|glints?|highlights?|white (?:stuff|arcs?|rims?|specks?|dots?|'
+                  r'spots?|artifacts?|streaks?)|pale (?:rims?|arcs?|edges?)|half[ -](?:closed|open)|'
+                  r'partial(?:ly)? (?:closed|blinks?)|blobs?|morphed|distorted|squashed|oval|round(?:er|ed)?)')
+    if not span['smooth'] and m['count']>=2 and re.search(
+            r'\b(?:cross(?:ed)?[ -]?eye(?:s|d)?|lazy eye|gaze|eye[ -]?line|eye contact|catchlights?|eyes? (?:direction|alignment|movement|speed)|'
+            r'(?:look(?:s|ing)?|star(?:e|es|ing)) (?:directly |straight )?(?:at|into|towards?) (?:the )?(?:camera|lens|other character|scene partner|viewer)|'
+            r'(?:move|rotate|shift|redirect|turn|aim) (?:both |the |her |his |their )*(?:eyes|irises|pupils)|'
+            rf'{eye}\b.{{0,45}}\b(?:crossed|misaligned|too (?:far |close to )(?:screen |frame )?(?:left|right))|'
+            r'(?:iris|pupil) (?:position|direction|motion)|'
+            rf'{eye}\b.{{0,50}}\b{appearance}|{appearance}\b.{{0,50}}\b{eye})\b',
+            note,re.I|re.S):
+        mode='gaze'
+    if 'adjustment' in data:
+        a=data['adjustment']
+        require(not span['smooth'] and m['count']>=2 and isinstance(a,dict) and set(a)=={'job','turn','target','dx'}
+                and isinstance(a['job'],str) and re.fullmatch('[a-f0-9]{12}',a['job'])
+                and type(a['turn']) is int and 1<=a['turn']<=8
+                and a['target'] in ('screen-left','screen-right')
+                and type(a['dx']) in (float,int) and 0<abs(a['dx'])<=m['width']*.15,
+                'Choose a valid gaze trial, eye and horizontal shift.')
+        mode='gaze'
+        span['adjustment']=a
+    return dict(span,focus=note.strip(),mode=mode)
 
 
 def timing_map(thumbs):
@@ -75,16 +103,22 @@ def retime(p,m,start,end,between=None):
     return edit['id']
 
 
+def earlier_edits(m,ids):
+    # Restoring and replacing an edit can archive the same ID more than once.
+    saved={e['id']:e for e in m['history'] if 'start' in e}
+    require(all(k in saved for k in ids),'Missing earlier pass.')
+    return [saved[k] for k in ids]
+
+
 def restore(p,revision,eid):
     with update(p) as m:
         require(revision==m['revision'],'Project changed. Refresh and try again.')
         edit=next((e for e in m['edits'] if e['id']==eid),None)
         require(edit and edit.get('prior'),'No earlier pass.')
         ids=edit.get('priorIds',[edit['prior']])
-        saved={e['id']:e for e in m['history'] if 'start' in e}
-        require(all(k in saved for k in ids),'Missing earlier pass.')
+        previous=earlier_edits(m,ids)
         m['edits'].remove(edit)
-        m['edits'].extend(saved[k] for k in ids)
+        m['edits'].extend(previous)
         m['edits'].sort(key=lambda e:e['start'])
         m['history'].append(edit)
     return m

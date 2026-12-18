@@ -1,19 +1,19 @@
 {
   "name": "animation-fix",
-  "version": "0.16.2",
-  "description": "Review animation in motion, repair broken poses and export the result with a reversible edit log.",
+  "version": "0.30.18",
+  "description": "Repair animation in a local ChatGPT desktop conversation and review it in a private player on your computer.",
   "skills": "./skills/",
   "requires_local_executor": true,
   "interface": {
     "displayName": "Animation Fix Studio",
-    "shortDescription": "Find, repair and review broken animation frames",
-    "longDescription": "Review timed video with Astra, redraw broken poses with GPT Image and compare both cuts in the desktop player. Requires FFmpeg, a signed-in Codex CLI with Video Understanding, and Python dependencies or uv.",
+    "shortDescription": "Repair animation in chat or a local player",
+    "longDescription": "Open Studio beside chat, mark optional frame ranges and review reversible edits in the same project. Local video processing and storage. AI reviews send footage to OpenAI with your ChatGPT sign-in and usage limits. On supported Macs, the first launch downloads the local video tools automatically. Requires a local thread and access to the model and video tools.",
     "category": "Creative",
     "brandColor": "#53EDCD",
     "defaultPrompt": [
+      "Open Studio beside this chat so I can choose a video and describe the fix.",
       "Automatically repair this animation in motion and export the result.",
-      "Review the edits in my animation project.",
-      "Repair a specific frame using its neighbors as references."
+      "Review my edits and repair a specific frame using its neighbors as references."
     ]
   }
 }

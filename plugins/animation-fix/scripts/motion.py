@@ -38,7 +38,9 @@ def instructions(movie):
     if movie.get('pixelBudget',0)>31000:
         # Large 12-image responses can be truncated in the saved event log.
         # Read shorter contiguous windows so we can still verify every sample.
-        bounds=[round(i/fps,9) for i in range(0,movie['count'],6)]
+        # Keep approximately the same image area per event for full-shot gaze clips.
+        window=max(1,min(6,6*76000//movie['pixelBudget']))
+        bounds=[round(i/fps,9) for i in range(0,movie['count'],window)]
         sampling=(f'Use these consecutive window boundaries in seconds: {bounds}. '
                   'For every boundary call video_view with start equal to that boundary and end equal '
                   'to the next boundary. Omit end only for the last boundary. Keep all windows in order.')

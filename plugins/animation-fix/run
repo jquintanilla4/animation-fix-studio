@@ -1,15 +1,40 @@
 #!/bin/sh
 set -eu
 base=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-for cmd in ffmpeg ffprobe; do
-    command -v "$cmd" >/dev/null || { echo "Missing $cmd. Install FFmpeg." >&2; exit 1; }
-done
+if [ "$#" -eq 0 ]; then set -- new; fi
 script=studio
-if [ "${1:-}" = transfer ] || [ "${1:-}" = smooth ] || [ "${1:-}" = feedback ]; then
-    script=$1
-    shift
+case "$1" in
+    transfer|smooth|feedback) script=$1; shift ;;
+esac
+
+# ChatGPT desktop can supply the CLI even when the shell has no codex command.
+if ! command -v codex >/dev/null 2>&1; then
+    for app in /Applications/ChatGPT.app "$HOME/Applications/ChatGPT.app"; do
+        cli="$app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS"
+        if [ -x "$cli/codex" ]; then PATH="$cli:$PATH"; export PATH; break; fi
+    done
 fi
-if [ -x .venv/bin/python ] && .venv/bin/python -I -c 'import cv2, numpy, onnxruntime' 2>/dev/null; then
-    exec .venv/bin/python -B "$base/scripts/$script.py" "$@"
+
+# Only a source checkout can opt into its own development environment.
+dev="$base/../../.venv/bin/python"
+if [ -f "$base/../../package.py" ] && [ -x "$dev" ] &&
+   command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1 &&
+   "$dev" -I -c 'import cv2, numpy, onnxruntime' 2>/dev/null; then
+    python="$dev"
+else
+    . "$base/runtime.sh"
+    prepare_runtime "${1:-}"
 fi
-exec uv run --no-project --python 3.12 --with-requirements "$base/requirements.txt" python -B "$base/scripts/$script.py" "$@"
+if [ "${1:-}" = setup ]; then
+    "$python" -I -B -c 'import cv2, numpy, onnxruntime'
+    ffmpeg -version >/dev/null
+    ffprobe -version >/dev/null
+    echo "Local video tools ready."
+    if command -v codex >/dev/null 2>&1; then
+        echo "Codex available. Visual review checks ChatGPT sign-in when requested."
+    else
+        echo "Open Studio from ChatGPT desktop to connect visual review." >&2
+    fi
+    exit 0
+fi
+exec "$python" -E -s -B "$base/scripts/$script.py" "$@"

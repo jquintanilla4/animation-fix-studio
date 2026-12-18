@@ -1,14 +1,42 @@
 # Animation Fix Studio
 
-Local Codex desktop plugin for reviewing and repairing animation. It runs inside a Codex conversation and opens a private comparison player in the app's browser. The plugin uses the active model for visual review and the built-in GPT Image tool for redraws. It has no OpenAI API client or API key. Tool availability and limits depend on the host account. The visual mode requests GPT-6.3 Astra for its own reviews and leaves the model selected in your chat unchanged.
+The primary product is the [ChatGPT desktop plugin](plugins/animation-fix). Each user runs the bundled UI and repair engine on their own computer. The player listens only on 127.0.0.1. The developer distributes plugin updates and operates no service for uploads, playback, rendering or model calls.
 
-## Start a repair
+## Start in ChatGPT desktop
+
+Follow the [local install guide](INSTALL.md) and open a local conversation in a writable workspace.
+
+- **Chat** — Give the clip and instructions in chat. Ask for a comparison and export without opening the controls.
+- **Studio** — Say “Open Studio beside this chat.” Drop in a video, attach optional references and describe the repair. Leave the selection empty or mark several intervals. Start repair and review the result in the player.
+- **Both** — Select a range in the review player and tell the same chat “fix the crossed eye in my selection.” Chat and the player use the same local project and revision. The launcher links the player to the thread that opened it. A standalone shell launch has no chat link.
+
+The browser panel is separate from the message stream. No public web address, tunnel, hosted widget or shared API credential is required. AI reviews use the user's own ChatGPT sign-in through Codex CLI. Model and tool access and plan limits apply. Video processing and storage run locally. AI review sends silent footage, stills, notes and reference previews to OpenAI. See [ChatGPT authentication](https://learn.chatgpt.com/docs/auth).
+
+### Start a local repair
+
+Run the desktop plugin from your workspace and open the printed private link. **New repair** is the home page. **Recent repairs** reopens up to four saved projects in this workspace. Returning to a project does not start another pass.
+
+```sh
+plugins/animation-fix/run
+```
+
+Choose one constant-rate MP4, MOV, M4V or WebM and optionally add up to four reference images (PNG, JPEG, WebP) or clips. The combined limit is 1 GiB, with up to 32 MiB per image. Type a note or use **Dictate** and edit the transcript. Speech recognition depends on browser and microphone support and may use the browser vendor’s service. Keyboard dictation also works in the text box.
+
+When you choose a video, Studio checks a temporary copy on this device for frame timing. This preview does not create a project or use model quota. Drag the timeline or use **←** and **→** to step through frames. **Space** plays or pauses. Frame numbers start at 1 and match the review player. Shortcuts are inactive while typing.
+
+**Frame selection is automatic by default.** You can describe several moments in one note, using frame numbers or timestamps if you know them. To limit the repair to specific frames, choose **Mark range** (**I**), scrub to the other end and choose **Set end** (**O**). Repeat for more ranges. Both endpoints are included. Use **Esc** to cancel a range in progress. Starting a repair includes the current highlight. Click a label to jump to its start, **×** to remove it or **Clear all** to restore automatic selection. Marked ranges take priority over any range in the note. Overlaps are combined, and gaps are excluded from repairs.
+
+Click **Start repair** once. Studio saves a new project under `projects/` in the four-project history. The strip below the video shows local upload progress, preparation and repair. You can stop the run there or refresh during repair to resume watching its progress. The comparison player opens automatically when processing finishes. Click **New repair** in the player to return home.
+
+Studio uses the typed or dictated note, numbered source frames and any reference previews to choose the review method and pass limit for each range. The default scope is the whole clip. Each ordinary round has up to four passes total, shared across sections. The requested render counts as pass one. Any sections left unreviewed appear in the player. Ask for Persistent mode in chat or start it from the player for a longer round. This choice resets with the next request. With no note or references, Studio goes straight to a general review. The player lets you jump to each range and adjust settings for follow-up passes.
+
+Visual reviews send silent footage, your note and reference previews to OpenAI through Codex. Each reference clip contributes up to three stills. The original files stay in the project. The note and reference names are included in the project and export log. Local timing mode ignores the note and references.
 
 In a fresh local Codex chat, select Animation Fix Studio and give it the source video or an absolute local path. For example, try this request.
 
 > Repair the broken run cycle in my animation. Check foot plants and arm timing across the turn. Apply confident fixes, ask about ambiguous poses and open the comparison.
 
-For hands-free desktop use, ask for automatic repair or run the command below in a new project directory. The player opens through the printed private link. A running server, a signed-in Codex CLI with Video Understanding, FFmpeg and Python dependencies are required. Each section can use multiple model calls. Whole sequence allows up to eight passes per section. The single-pose reviewer defaults to two. Use Stop in the player to cancel.
+For hands-free desktop use, ask for automatic repair or run the command below in a new project directory. The player opens through the printed private link. The launcher prepares FFmpeg and Python automatically. Visual review requires the signed-in Codex CLI with Video Understanding. Each section can use multiple model calls. Add `--persistent` to `auto` or `feedback` for up to eight passes per motion or gaze section. The single-pose reviewer defaults to two. Use Stop in the player to cancel.
 
 ```sh
 plugins/animation-fix/run auto projects/shot-01 /absolute/path/animation.mp4 --sequence
@@ -20,7 +48,7 @@ The [desktop skill](plugins/animation-fix/skills/repair-animation/SKILL.md) also
 
 Whole-sequence Persistent mode checks for a front-facing run even when the footfalls stay evenly spaced. Once structural repairs are complete, it compares the projected width and swept area of the legs over a full cycle with cycles on both sides. A marked drop in both can trigger a separate reversible trial. The helper isolates the runner, reinforces the rise at the existing flight peaks and adds arm and leg swing. Optical flow checks the resulting change in visible travel. The adjustment eases in and out at the original timestamps. The review log reports lower-body tracking and timing separately. A percentage change in tracked movement does not directly measure how fast the run feels.
 
-The detector needs a large, centered runner in a dark costume against a light background, visible feet and several steady steps on each side. Include the approach and exit in the selection. Short windows, occlusions or irregular footfalls can leave too little evidence. The desktop reviewer checks the synchronized video and poses before retaining a trial. In the ChatGPT package the host performs that review with the `drive` command. Neither workflow should apply the effect repeatedly to an accepted turn.
+The detector needs a large, centered runner in a dark costume against a light background, visible feet and several steady steps on each side. Include the approach and exit in the selection. Short windows, occlusions or irregular footfalls can leave too little evidence. The desktop reviewer checks the synchronized video and poses before retaining a trial. In the optional portable chat helper the host performs that review with the `drive` command. Neither workflow should apply the effect repeatedly to an accepted turn.
 
 ## Keeping projects independent
 
@@ -32,17 +60,19 @@ For experiments, keep required clips and helper scripts in the experiment folder
 
 The plugin keeps the four most recently modified managed projects per workspace. A new project counts as one of the four. Edits and exports inside an older folder refresh its position. Cleanup runs inside the plugin without a timer or a separate service.
 
-- **ChatGPT** uses a private `animation-fix/projects/` in the current file workspace. Successful `start` and `finish` commands remove older temporary working copies, including exported files and undo history. Download results you want to keep. Original uploads stay outside this directory. The helper skips projects with pending review, unfamiliar files or active commands. It cannot manage files in other chats or recover expired workspaces.
+- **Optional portable helper** uses a private `animation-fix/projects/` in the current file workspace. Successful `start` and `finish` commands remove older temporary working copies, including exported files and undo history. Download results you want to keep. Original uploads stay outside this directory. The helper skips projects with pending review, unfamiliar files or active commands. It cannot manage files in other chats or recover expired workspaces.
 - **Desktop** runs cleanup after a successful `scan` or `auto` setup directly under `projects/`. Older managed folders go to the system Trash using macOS `trash` or Linux `gio trash`. Open players and running jobs are skipped. If Trash is unavailable, cleanup is deferred. Move projects outside `projects/` to retain them indefinitely.
 
 Each plugin recognizes its own `.animation-fix-project` marker. Unmarked folders, unrelated files and symlinks are excluded. Deferred projects can temporarily bring the total above four until a later cleanup.
 
 ## Distribution
 
-- **Desktop** includes the local review UI, signed-in CLI and verified video tool events. The manifest declares local execution. See [desktop distribution](https://developers.openai.com/plugins/deploy/desktop-only).
-- **ChatGPT prototype** in [plugins/animation-fix-chat](plugins/animation-fix-chat) uses the chat's own model, video and image tools and file workspace. It includes a Python helper for timed clips, reversible patches, exports and a downloadable side-by-side video. The host must provide Python 3, FFmpeg and ffprobe and allow file exchange between the video, image and code tools. If OpenCV or NumPy is missing, the first media command uses pip to download compatible binary wheels into a private temporary directory. Later commands reuse them until the runtime clears that directory. The workflow runs within a conversation and has no local server, separate CLI, model selector, independent background worker or CLI event audit.
-- **Hosted test** of v0.11.4 started in a fresh ChatGPT workspace without OpenCV. The plugin installed dependencies once. With pip's package index disabled, it exported a comparison and kept the four most recently used projects out of five. Public approval and the optional review card were outside this test.
-- All builds write ZIPs to `releases/` at the repository root. Run `python3 package.py --chat-only` to build the ChatGPT ZIP alone. Run `python3 package.py` to build separate plugin ZIPs and a local marketplace archive. Do not submit the marketplace archive as a single plugin. Test a clean install with a separate account before following [the submission process](https://developers.openai.com/plugins/deploy/submission). No user footage, logs, weights or secrets are included.
+Run `python3 package.py` to produce two local artifacts in `releases/`.
+
+- `animation-fix-studio-VERSION.zip` includes the local marketplace, plugin and [install guide](INSTALL.md). Use it for a clean local installation.
+- `animation-fix-VERSION.zip` contains the single desktop plugin, with a local execution manifest, skill, scripts and UI. Follow [OpenAI's desktop-only plugin guide](https://developers.openai.com/plugins/deploy/desktop-only) for directory submission. Publishing and account eligibility are separate from local testing.
+
+The optional [portable chat helper](plugins/animation-fix-chat) can be built independently with `python3 package.py --chat-only`. It uses a host file workspace and cannot control the local player. The [inline widget experiment](chatgpt-ui) stays out of both distributions. Neither build packages user projects, credentials, weights, a remote MCP connection or a hosted server.
 
 ## Review a project
 
@@ -54,9 +84,10 @@ plugins/animation-fix/run serve projects/shot-01
 
 The link works while the local process is running. Each launch makes a new private URL. The review and decisions persist in the project folder.
 
+- With multiple ranges, click a frame label below the timeline or a shaded span on the track to jump to it. The teal selection controls looping, feedback and the default range for Persistent mode. Adjusting its handles leaves the original marks intact. Click a label again to restore its full range. Looping includes nearby frames up to the next marked interval. If you leave a selected pass’s range, Studio switches to the project’s default view so feedback cannot target the wrong pass.
 - Select a row or colored segment to visit a repair. Step with the left and right arrows. Click either preview to play or pause.
-- Select a speed and use the loop control to replay a change with surrounding motion. Zoom crops both views to the same area.
-- Apply or revert an edit to save its state. A pending proposal is visible in the player and excluded from export. The **Export MP4** button saves a versioned movie and JSON edit log under the project's exports folder. It also offers download links.
+- Select a speed and use the loop control to replay a change with surrounding motion. Choose a zoom level from 1.5× to 12×, then drag either image to pan both views together. This works even if no changes were applied. **Follow fix** tracks a selected edit until you pan. Double-click either magnified image or choose **Fit** to restore the full shot.
+- The top-right **Export** button downloads the full video selected in the right pane, including Original, Saved cut, Requested or a specific pass. It uses the selection at click time, even during validation. Zoom and playback speed affect only the player. Trial and proposal exports are marked **unapproved** and stored separately under `exports/`. Exporting a preview leaves the saved cut and validation status unchanged.
 - Select 24 or 48 fps above the right preview to compare the two renders. The timeline uses one-based source frames for both rates. Arrow keys step one output frame. In double-rate mode the decimal .5 marks a generated pose halfway between consecutive source frames. Those edits are visible only in the double-rate export.
 
 
@@ -81,6 +112,43 @@ A visual comparison and motion checks gate acceptance. Inspect thin pale edges a
 ## Persistent mode
 
 Select a repair, click **Persistent mode** and choose a reviewer. The loop runs while the local server is open. It survives a tab reload. Use **Stop** to end a run. Requests already submitted may count toward your usage. Choose **Previous pass** to undo a replacement or **Revert** to return the span to the source. Resolve pending decisions before starting. Exclude reverted spans to avoid replacing user decisions.
+
+### Tracked gaze
+
+To run the automatic single-eye workflow on a new project at source rate, supply the affected range and the acting direction. The player opens a private review session. For example,
+
+```sh
+sh plugins/animation-fix/run auto projects/glance shot.mp4 --gaze --frames 20 42 \
+  --focus "Correct the crossed frame-right iris. Follow the frame-left iris and keep that eye untouched."
+```
+
+The range is one-based and inclusive. Studio fits a moving facial plane outside the two irises. It separates rapid looks, occlusions and stationary guide frames from sustained fixations. During a fixation it moves the original texture by a shared correction in head coordinates, using both eye openings to estimate alignment. The original performance supplies the motion. It can use sclera color from a neighboring exposure of the same eye when that side becomes visible.
+
+For single-eye corrections, look in `plan.fixations` and `metrics.continuity` in the run JSON. The first records the source motion model. The second measures the rendered result, including relative eye movement, highlight travel, visible iris edges and both transitions when available. Weak texture, heavy occlusion, inaccurate openings and steep perspective can make these measurements inconclusive. A numerical failure blocks approval. Inspect the numbered frames and play the result at normal speed and quarter speed.
+
+Use `sh plugins/animation-fix/run export projects/glance --lossless` for a separate lossless RGB master of the saved cut. It preserves decoded pixels at the cost of size and player compatibility. The browser uses the regular H.264 preview. Automatic and command-line exports exclude unapproved trials.
+
+If the character looks into the camera, describe the intended target. For example, “She should look at the person on the right until she glances away. Keep both irises round.” Studio can move an aligned pair together, using the same displacement for both irises and a separate lid contour for each. It measures oval distortion on open drawings and keeps the correction steady through each visible stretch. You can request rounding alone to preserve the eyeline. A single adjustment is limited to 15% of eye width horizontally and 10% vertically, with horizontal scaling between 90% and 112%. Both full-shot reviews must confirm the target, and the close-up review must confirm natural iris shape.
+
+For a gaze mismatch, a mistimed glance or overly bright iris reflections, name the character, the eye to move and the reference eye in screen coordinates. For example, “Keep the eye on screen right fixed. Move the iris on screen left to match its gaze during frames 50–80.” Range marks are optional. The home page can route this to **Astra · Track gaze** automatically. You can also select that reviewer in Persistent mode at the original frame rate.
+
+Astra locates both eyes and marks the visible stretches. Studio tracks the target iris in two dimensions, measures glance progress against the fixed eye, follows partially closed lids and skips fully closed frames. If the note mentions excessive shine, Studio compares compact highlights in both irises on each affected frame. It only attenuates measurable excess. An appearance-only correction can leave the iris in place.
+
+During a partial blink Studio moves a round iris behind the lids and checks the upper edge for stray bright spots and pale arcs, even when the reference eye has no glint. For a flattened iris, it can borrow the pupil and ring colors from a nearby open drawing of the same eye in the same visible stretch. It asks for review if a requested texture repair has no reliable guide. Include a clear open drawing in the selection for this repair. Extra magnified pairs show the affected eye alongside the two-eye comparisons. The run log records the number of suspect rim pixels and any source frame used for color.
+
+Each proposal needs four checks. Astra reviews individual frames and source-rate video in close-up and in the full shot, including the surrounding frames. The four requests use your signed-in account concurrently. Studio shows their progress separately and waits for all four before approval or refinement. Each pass stores the individual findings and elapsed times in `comparison/checks.json`. A failed or missing review blocks approval. The full-shot reviews judge the revised composition, with matching face details when available. A crossed gaze in either review blocks acceptance even when the close-up looks clean.
+
+Studio retries a rejected gaze correction on the specific frames flagged by the reviewers. In Persistent mode choose **Until smooth** for up to eight passes per section. Each pass compares against the original cut. Unflagged frames keep their exact previous result. For single-eye corrections the signed-in CLI receives the original and trial crops, the note and the findings to refine position or soften edges on the affected frames. All four checks repeat. If confidence alone is insufficient, Studio can recheck the same proposal at higher resolution and compare the whole shot with matching detail frames. Review stops at approval, a repeated proposal, missing or unsafe evidence, cancellation or the pass limit.
+
+When a softened iris edge still fails review, Studio can remeasure the upper lid on the affected drawings. If the same single-section request resumes from an edge-only failure, Studio verifies the clip revision, note, frame range and a byte-for-byte replay of the previous full-shot review before using its track. The new candidate still needs all four visual checks.
+
+Studio shows each rendered gaze pass on the right as **Unapproved · Validating** while the four checks run. Play, scrub, zoom or pan either view. **Follow latest pass** switches to new renders automatically. Choosing a pass in **Right pane** pins it until you enable following again. For guided adjustments, **Requested · 1** keeps the exact requested render accessible through later refinements. To steer a revision in chat, name the pass and describe the change relative to it.
+
+**Newest** follows render order. **Recommended for review** identifies the completed comparison with the strongest motion evidence. Studio requires at least one passing motion check and uses numerical results, frame reviews and flagged frames to break ties. Both badges can appear together. A recommendation never grants approval. While a round runs, the check panel follows live validation. When it finishes, the panel follows the selected pass.
+
+When you reopen a guided run with no accepted edit, Studio selects the requested pass. Other rejected gaze runs open the latest available trial. The saved MP4 excludes unapproved attempts. Select a pass in **Right pane**, then choose **Give feedback**. The dialog names the starting pass. Give a relative note like “2 px right” or describe the remaining issue. Studio verifies the selected render, applies the change to that track and rechecks the full pass. Narrowing the range limits further changes to those frames. For independent feedback choose **Original** until a repair is applied. **Saved cut** appears when at least one repair is applied and disappears when the last one is reverted. Each section spans up to 48 source frames. A single selected drawing can be reviewed with its neighbors.
+
+A single-pose rejection that identifies a one-frame flicker ends isolated retries. Other repeated failures such as overshoot stop after two consecutive rejections in the same category. If no repair was kept, the result distinguishes an unchanged export, existing edits and interpolation.
 
 ### Astra · Whole sequence
 
@@ -118,21 +186,15 @@ The loop stops when timing meets the target, further changes fail the quality ch
 
 ## Request another pass
 
-Drag on **Fix range** or set the playhead and press **I** and **O**. Loop the range with context. Choose **Give feedback**, adjust the inclusive frame numbers if needed, describe the defect and click **Fix this range**. Persistent mode uses whole-sequence review for four or more frames and the pose reviewer for shorter selections. It respects prior decisions and records the range, cut revision, note, attempts and outcome in the private runs folder.
+Drag on **Fix range** or set the playhead and press **I** and **O**. Loop the range with context. Choose **Give feedback**, adjust the inclusive frame numbers if needed, describe the defect and click **Fix this range**. For native-rate feedback about gaze, crossed eyes, a lazy eye or mismatched iris reflections, Studio selects tracked gaze. Otherwise it uses whole-sequence review for four or more frames and the pose reviewer for shorter selections. It respects prior decisions and records the range, cut revision, note, attempts and outcome in the private runs folder.
 
 - **In chat** you can say “Fix the footfall in my selection” or specify times. Codex runs `plugins/animation-fix/run feedback projects/shot-01 --note "The foot skips"` with optional `--frames 76 97` or `--seconds 3.15 4`. A private temporary file pairs the conversation and project with the open player. The command waits for the result and the assistant replies once.
 - **In the player** a terminal review queues a short completion request containing the range, counts and local audit path in the launching Codex conversation. This uses the inherited CODEX_THREAD_ID, the local Codex app-server daemon (started if needed) and `codex queue --resume`. This can appear as a user-side follow-up and use a chat turn. The browser cannot choose another destination. The UI distinguishes queued, resume warning, uncertain or failed delivery and a standalone unlinked player. Queue acceptance does not prove a reply reached the app. A failed wake may require opening the original conversation. The video and log remain available locally. Closing the tab is safe while the server remains open.
 - **Run timing pass** uses the selected range and the local RIFE model. It ignores the note. Select a whole applied repair or an unedited span of at most 96 frames. Higher resolutions can require shorter spans. The new timing appears as a pending proposal. Choose **Apply**, **Keep original** for the source, or **Previous pass** to recover a replaced repair. Resolve pending edits before rendering at double rate.
 
-## ChatGPT review component
-
-The ordinary ChatGPT ZIP uses conversation and file tools. It includes the same motion checks, stride and crossing helper commands. The host skill coordinates image editing and visual review. The optional card shows the final review notes when supplied by the host. The optional [review card](chatgpt-ui/review.html) uses the [ChatGPT widget bridge](https://developers.openai.com/plugins/build/chatgpt-ui) for playback, selection state and a user-initiated follow-up. A stateless MCP render tool receives a temporary file grant for the comparison. It never fetches or saves the media. Keep request bodies and signed URLs out of proxy logs. Review is performed by the host skill in the same chat. Availability depends on the host exposing generated video files, workspace tools and follow-up messages.
-
-Run `uv run --with-requirements chatgpt-ui/requirements.txt python chatgpt-ui/check.py` and `node tests/review_card.js` to test the SDK and simulated widget bridge. Start server.py the same way behind a trusted HTTPS reverse proxy forwarding /mcp to 127.0.0.1:8000/mcp with the local Host header. Apply request limits and rate limiting. Build with `python3 package.py --review-url https://YOUR-HOST/mcp` to include the remote tool in a separate chat-ui ZIP. The packaged manifest assumes an unauthenticated, read-only, stateless renderer. Review [submission requirements](https://developers.openai.com/plugins/deploy/submission), configure your widget domain and verify playback, file access and follow-ups in a real ChatGPT test install before submission. No endpoint is deployed by this build.
-
 ## Optional interpolation
 
-The repository and release archives omit project media and model weights. To enable local timing passes and double-rate rendering, download the [RIFE timestep model](https://huggingface.co/walterlow/RIFE_fp32_timestep). Run these commands from the workspace root.
+On first launch the packaged plugin caches the verified RIFE model for local timing passes and double-rate rendering. If the optional download fails, ask Studio to retry setup. Ordinary repairs work without it. For source development with a preconfigured virtual environment, manually download the [RIFE timestep model](https://huggingface.co/walterlow/RIFE_fp32_timestep). Run these commands from the workspace root.
 
 ```sh
 mkdir -p .models
@@ -155,7 +217,7 @@ Inspect the edges, floor and shadow before accepting a new transfer.
 
 ## Work on the plugin
 
-The source lives under [plugins/animation-fix](plugins/animation-fix). The local marketplace is defined in [.agents/plugins/marketplace.json](.agents/plugins/marketplace.json). On a new Mac, install FFmpeg with ffprobe, uv, and Codex. The launcher uses a compatible workspace .venv or resolves the dependencies with uv. The following commands register the local plugin and check its status.
+The desktop plugin lives under [plugins/animation-fix](plugins/animation-fix). The local marketplace is defined in [.agents/plugins/marketplace.json](.agents/plugins/marketplace.json). For the packaged Mac preview, see [Install Studio](INSTALL.md). Development checkouts can use a compatible repository .venv and system FFmpeg. The packaged plugin sets up a private runtime with pinned dependencies. Update both runtime lock files and the platform checksums in runtime.sh when changing the runtime. Bump the cache version there when changing Python or the media tools. The following commands register the local plugin and check its status.
 
 ```sh
 codex plugin marketplace add "$PWD"
@@ -186,7 +248,7 @@ node tests/review_card.js
 
 ## Scope
 
-The current engine targets local macOS or Linux, constant-rate SDR video with even dimensions, and a Chromium browser supporting H.264. The exported video is re-encoded as H.264. The first audio stream is copied for AAC or encoded to AAC otherwise. Additional tracks and subtitles are omitted. The player uses a proxy and full-resolution repair images. Use the exported file for final color checks.
+The desktop engine targets local macOS or Linux, constant-rate SDR video with even dimensions, and a Chromium browser supporting H.264. The exported video is re-encoded as H.264. The first audio stream is copied for AAC or encoded to AAC otherwise. Additional tracks and subtitles are omitted. The player uses a proxy and full-resolution repair images. Use the exported file for final color checks.
 
 A single edit covers each affected frame. Group interacting fixes into one proposal. Scene changes, complex occlusion, intentionally exaggerated poses, and large perspective changes need visual judgment. The pose transfer helper assumes an isolated high-contrast subject and simple background. No detector can guarantee an artifact-free result. Keep project folders local because they can contain source videos, frames and previews.
 

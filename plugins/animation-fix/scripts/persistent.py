@@ -8,11 +8,19 @@ import cv2 as cv
 import numpy as np
 
 from studio import frames, load, require, small, store_edit, update, export
-from passes import MODEL, interpolator
+from passes import MODEL, interpolator, ROUND_LIMIT, PERSISTENT_LIMIT
 from smooth import render
 
-LIMIT = 8
 TARGET = .135
+
+
+def section_limit(state,maximum,section):
+    """Share a normal round across sections, carrying unused passes forward."""
+    if state['persistent']:
+        return maximum
+    remaining=max(0,ROUND_LIMIT-state['passes'])
+    sections=state['sections']-section+1
+    return min(maximum,(remaining+sections-1)//sections)
 
 
 def motion(a, b):
@@ -84,7 +92,26 @@ def steps(m, start, end):
     return result
 
 
-def improve(p, m, start, end, between, stop, report, job, limit=LIMIT):
+def visual_ranges(m,start,end,mode,smooth):
+    capacity=140_000_000//(m['width']*m['height'])-4
+    require(capacity>0,'This video exceeds the motion review memory limit.')
+    if mode=='sequence':
+        from sequence import review_ranges
+        return review_ranges(start,end,min(64 if smooth else 128,capacity))
+    if mode=='gaze':
+        size=min(48,capacity)
+        require(size>=2 and m['count']>=2,'Gaze tracking needs a clip with at least two frames.')
+        if start==end:return [(start,end)]
+        # Balance adjacent slices so no section consists of a single frame.
+        length=end-start+1
+        count=(length+size-1)//size
+        require(length>=2*count,'Insufficient memory for this gaze range.')
+        return [(start+i*length//count,start+(i+1)*length//count-1) for i in range(count)]
+    size=min(24,capacity)
+    return [(lo,min(end,lo+size-1)) for lo in range(start,end+1,size)]
+
+
+def improve(p, m, start, end, between, stop, report, job, limit=ROUND_LIMIT):
     first, last = max(1,start-2), min(m['count'],end+2)
     images = [im for _,im in frames(p,m,True,first,last)]
     from recovery import source_profile,preservation,reason
@@ -210,6 +237,11 @@ def observation(row):
     if row.get('retained'):result='Provisional'
     check=row.get('metrics',{}).get('sourceMotion') or plan.get('sourceMotion')
     reason=row.get('error') or verdict.get('reason') or plan.get('issue','')
+    scene={}
+    for key in ('fullFrames','fullVideo'):
+        evidence=(verdict or plan).get(key)
+        if evidence:
+            scene[key]={field:evidence[field] for field in ('decision','confidence','flagged','reason')}
     cadence=row.get('metrics',{}).get('cadence')
     timing=row.get('metrics',{}).get('turnTiming')
     if timing and not timing['safe']:
@@ -224,7 +256,8 @@ def observation(row):
         reason=('The full motion still needs review. ' if not verdict.get('smooth') else 'The motion check failed. ')+reason
     elif verdict and result=='Rejected' and verdict.get('confidence') in ('medium','low'):
         reason='The comparison was inconclusive. '+reason
-    return dict(frame=plan.get('frame',row.get('start')),approval=row.get('approval'),
+    return dict(frame=plan.get('frame',row.get('start')),approval=row.get('approval'),gazeScene=scene,
+                gazeGoal=plan.get('goal') if plan.get('target')=='both' else None,
                 coatSpans=plan.get('coatSpans',[]),halo=row.get('metrics',{}).get('halo',[]),
                 parentPass=plan.get('parentPass'),refinement=plan.get('refinement'),
                 cleaned=[item['frame'] for item in plan.get('cleanup',[])],
@@ -262,7 +295,8 @@ class Session:
         if audits:
             try:
                 last=json.loads(audits[-1].read_text())
-                if (not last['running'] and last['revision']==load(p)['revision'] and (last.get('output') or last.get('source')=='player')):
+                if (not last['running'] and last['revision']==load(p)['revision'] and
+                        (last.get('output') or last.get('source')=='player' or last.get('gazeRenders'))):
                     self.state={k:v for k,v in last.items() if k!='attempts'}
                     if not self.state.get('observations'):
                         self.state['observations']=[observation(row) for row in last['attempts'] if row.get('plan')]
@@ -285,31 +319,41 @@ class Session:
         start,end=data['start'],data['end']
         ranges=steps(m,start,end)
         mode=data.get('mode','local')
-        require(MODEL.is_file() or (mode in ('astra','sequence') and not data.get('smooth')),'Local RIFE model missing.')
-        require(mode in {'local','astra','sequence'},'Choose a review method.')
-        maximum=8 if mode=='sequence' else 4
-        limit=data.get('limit',8 if mode=='sequence' else 2)
-        focus=data.get('focus','')
+        require(mode in {'local','astra','sequence','auto','gaze'},'Choose a review method.')
+        require(MODEL.is_file() or (mode!='local' and not data.get('smooth')),'Local RIFE model missing.')
+        if mode=='auto':
+            require('request' in m and not data.get('smooth'),'Automatic repair requires an uploaded clip.')
+        require(mode!='gaze' or (not data.get('smooth') and m['count']>=2),'Gaze tracking needs multiple source-rate frames.')
+        persistent=data.get('persistent',False)
+        require(type(persistent) is bool,'Invalid Persistent mode setting.')
+        maximum=PERSISTENT_LIMIT if persistent and mode!='astra' else ROUND_LIMIT
+        limit=data.get('limit',2 if mode=='astra' else maximum)
+        focus=m['request']['focus'] if mode=='auto' else data.get('focus','')
         require(type(limit) is int and 1<=limit<=maximum,f'Use one to {maximum} visual passes.')
         require(isinstance(focus,str) and len(focus)<=400,'Review notes must fit in 400 characters.')
-        if mode in ('astra','sequence'):
-            size=min((64 if data.get('smooth') else 128) if mode=='sequence' else 24,140_000_000//(m['width']*m['height'])-4)
-            require(size>0,'This video exceeds the motion review memory limit.')
-            if mode=='sequence':
-                from sequence import review_ranges
-                ranges=review_ranges(start,end,size)
-            else:
-                ranges=[(lo,min(end,lo+size-1)) for lo in range(start,end+1,size)]
+        if mode in ('astra','sequence','gaze'):
+            ranges=visual_ranges(m,start,end,mode,data.get('smooth'))
+        adjustment=data.get('adjustment')
+        require(not adjustment or (mode=='gaze' and len(ranges)==1),'Select one gaze section.')
         with self.lock:
             require(not self.state['running'],'A review is already running.')
+            base=data.get('baseTrial')
+            if base:
+                require(mode=='gaze' and not adjustment and len(ranges)==1 and
+                        self.state.get('job')==base['session'] and self.state.get('revision')==m['revision'],
+                        'Selected pass has been superseded. Reload before giving feedback.')
             self.stop.clear()
             delivery=('pending' if self.notify else 'unlinked') if source=='player' else 'conversation'
             if mode=='local':
                 delivery='offline'
             self.state=dict(running=True,job=uuid4().hex[:12],revision=m['revision'],start=start,end=end,
-                            source=source,delivery=delivery,
-                            message='Reading frames…',kept=0,passes=0,mode=mode,limit=limit,focus=focus,
+                            source=source,delivery=delivery,persistent=persistent,
+                            message='Planning the repair…' if mode=='auto' else 'Reading frames…',
+                            kept=0,passes=0,mode=mode,limit=limit,focus=focus,
                             sections=len(ranges),section=1,smooth=bool(data.get('smooth')),flags=[],samples=0,observations=[])
+            if adjustment:self.state['adjustment']=adjustment
+            if base:self.state['baseTrial']=base
+            if data.get('savedCut'):self.state['savedCut']=True
             Thread(target=self.run,args=(m,ranges,bool(data.get('smooth'))),daemon=True).start()
             return dict(self.state)
 
@@ -341,6 +385,9 @@ class Session:
                             if proof:
                                 self.state['samples']+=proof['samples']
                                 self.state['fps']=proof['fps']
+                        scene=record.get('verdict',{}).get('fullVideo',{}).get('video')
+                        if scene:
+                            self.state['samples']+=scene['samples']
                 audit.update(self.state)
             if record:
                 save()
@@ -368,19 +415,45 @@ class Session:
     def work(self,m,ranges,smooth,audit,report):
         try:
             with self.render_lock:
-                between=interpolator(MODEL) if MODEL.is_file() else None
-                if self.state['mode'] in ('astra','sequence'):
-                    import astra,sequence
-                    engine=sequence if self.state['mode']=='sequence' else astra
+                if self.state['mode']=='auto':
+                    import astra
+                    plans=astra.plan_repairs(self.p,m,self.p/'runs'/self.state['job']/'plan',self.stop,
+                                             maximum=self.state['limit'])
+                    require(not self.stop.is_set(),'Stopped')
+                    require(load(self.p)['revision']==m['revision'],'Project changed. Review stopped.')
+                    # Subdivide each requested interval independently. Never bridge the gaps.
+                    sections=[(i,span) for i,plan in enumerate(plans) for span in
+                              visual_ranges(m,plan['start'],plan['end'],plan['mode'],smooth)]
+                    report(ranges=plans,rangeIndex=0,sections=len(sections),message='Reading frames…')
+                else:
+                    plans=[{key:self.state[key] for key in ('mode','start','end','limit')}]
+                    sections=[(0,span) for span in ranges]
+                if self.state['mode']!='local':
+                    between=None
+                    import astra,sequence,gaze
                     flags=[]
-                    for section,(a,b) in enumerate(ranges,1):
+                    for section,(i,(a,b)) in enumerate(sections,1):
                         require(not self.stop.is_set(),'Stopped')
-                        reason=engine.run(self.p,m,a,b,smooth,between,self.stop,report,
-                                         self.state['job'],self.state['limit'],self.state['focus'],section)
+                        limit=section_limit(self.state,plans[i]['limit'],section)
+                        if not limit:
+                            flags.append(dict(start=a,end=b,frame=None,reason='Not reviewed · four-pass round limit reached'))
+                            report(flags=list(flags))
+                            continue
+                        options=dict(plans[i],limit=limit)
+                        engine={'sequence':sequence,'astra':astra,'gaze':gaze}[options['mode']]
+                        if engine is not gaze and between is None and MODEL.is_file():
+                            between=interpolator(MODEL)
+                        focus=options.pop('instruction',self.state['focus'])
+                        report(**options,rangeIndex=i,section=section,message='Reading frames…')
+                        with astra.reference_material(self.p,m):
+                            extra=({k:self.state[k] for k in ('adjustment','baseTrial','savedCut') if k in self.state}
+                                   if engine is gaze else {})
+                            reason=engine.run(self.p,m,a,b,smooth,between,self.stop,report,
+                                              self.state['job'],limit,focus,section,**extra)
                         m=load(self.p)
                         require(m['revision']==self.state['revision'],'Project changed. Review stopped.')
                         if reason!='Astra found no further defect':
-                            target=audit['attempts'][-1]['plan'].get('frame') if audit['attempts'] else None
+                            target=audit['attempts'][-1].get('plan',{}).get('frame') if audit['attempts'] else None
                             if type(target) not in (int,float) or not a<=target<=b:
                                 target=None
                             flag=dict(start=a,end=b,frame=target,reason=reason)
@@ -389,22 +462,29 @@ class Session:
                             flags.append(flag)
                             report(flags=list(flags))
                     require(not self.stop.is_set(),'Stopped')
-                    report(message='Exporting accepted repairs…')
+                    report(message='Exporting accepted repairs…' if self.state['kept'] else 'Saving comparison · no new edits…')
                     target=render(self.p,m,MODEL,cancel=self.stop.is_set) if smooth else export(self.p,m)
                     require(not self.stop.is_set(),'Stopped')
-                    summary='Export ready'
-                    if flags:summary+=f" · {len(flags)} section{'s' if len(flags)!=1 else ''} to check"
                     applied=any(e['status']=='applied' for e in m['edits'])
                     outcome=('Repairs included' if self.state['kept'] else 'Earlier edits only' if applied
                              else 'Interpolation only' if smooth else 'No repairs applied')
+                    summary='Export ready' if self.state['kept'] else outcome
+                    if flags:summary+=f" · {len(flags)} section{'s' if len(flags)!=1 else ''} to check"
                     report(running=False,message=summary,output=target.name,exportKind=outcome)
                     return
+                between=interpolator(MODEL)
                 results=[]
-                for a,b in ranges:
+                maximum=self.state['limit']
+                for section,(a,b) in enumerate(ranges,1):
                     if self.stop.is_set():
                         break
+                    limit=section_limit(self.state,maximum,section)
+                    if not limit:
+                        results.append('Remaining sections not reviewed · four-pass round limit reached')
+                        break
+                    report(section=section,limit=limit)
                     require(load(self.p)['revision']==m['revision'],'Project changed. Review stopped.')
-                    m,reason=improve(self.p,m,a,b,between,self.stop,report,self.state['job'])
+                    m,reason=improve(self.p,m,a,b,between,self.stop,report,self.state['job'],limit)
                     results.append(reason)
                 if smooth and self.state['kept'] and not self.stop.is_set():
                     report(message='Rebuilding the double-rate comparison…')

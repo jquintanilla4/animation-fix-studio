@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from test_studio import clip, studio
 import project_history as history
+import review
 
 CHAT = Path(__file__).resolve().parents[1]/'plugins/animation-fix-chat/skills/repair-animation/scripts/repair.py'
 
@@ -86,3 +87,28 @@ class ProjectHistory(unittest.TestCase):
         self.assertEqual(len(list(self.projects.iterdir())), 5)
         self.assertTrue(nested.is_file())
         self.assertEqual(json.loads((self.projects/'e/project.json').read_text())['source'], 'assets/upload.mp4')
+        with patch.object(Path,'cwd',return_value=self.root):
+            self.assertEqual([p.name for p,_ in review.recent_projects()],list('eadc'))
+
+    def test_recent_projects_only_offers_independent_managed_players(self):
+        with patch.object(Path,'cwd',return_value=self.root):
+            self.assertEqual(review.recent_projects(),[])
+            p=self.projects/'shot'
+            studio.scan(p,self.source,automatic=True)
+            (self.projects/'link').symlink_to(p,target_is_directory=True)
+            lab=self.projects/'lab'
+            lab.mkdir()
+            (lab/history.MARKER).write_text(history.DESKTOP)
+            before=(p/'project.json').read_bytes()
+            (found,info),=review.recent_projects()
+            self.assertEqual(found,p)
+            self.assertEqual(info['revision'],studio.load(p)['revision'])
+            self.assertEqual(info['name'],self.source.name)
+            self.assertNotIn(str(self.root),json.dumps(info))
+            self.assertEqual((p/'project.json').read_bytes(),before)
+            (p/history.MARKER).unlink()
+            self.assertEqual(review.recent_projects(),[])
+            (p/history.MARKER).write_text(history.DESKTOP)
+            with studio.update(p) as m:
+                m['source']=str(self.source)
+            self.assertEqual(review.recent_projects(),[])

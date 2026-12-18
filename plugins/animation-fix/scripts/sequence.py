@@ -262,10 +262,11 @@ def commit(p,m,a,b,seq,result,plan,verdict,job,turn,stop,metrics,proposal=False,
     require(proposal or basis,'Sequence approval required.')
     edge=plan.get('stride',{}).get('edge')
     outline=plan.get('action')=='halo'
-    changes=[n for n in seq if (a<n<b or (outline and a<=n<=b) or (edge=='opening' and n==a==1) or
+    inclusive=outline or plan.get('action')=='gaze'
+    changes=[n for n in seq if (a<n<b or (inclusive and a<=n<=b) or (edge=='opening' and n==a==1) or
             (edge=='ending' and n==b==m['count'])) and not np.array_equal(seq[n],result[n])]
     require(all(n in changes or np.array_equal(seq[n],result[n]) for n in seq),'Unexpected change outside the repair.')
-    require(len(changes)>=(1 if outline else 2),'No sequence improvement.')
+    require(len(changes)>=(1 if inclusive else 2),'No sequence improvement.')
     old=[e for e in m['edits'] if e['start']<=b and a<=e['end']]
     require(all(e['status']=='applied' for e in old),'Review decisions changed.')
     first=min([a]+[e['start'] for e in old])

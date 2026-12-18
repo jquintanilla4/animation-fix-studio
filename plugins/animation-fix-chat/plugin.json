@@ -1,19 +1,18 @@
 {
   "name": "animation-fix-chat",
-  "version": "0.16.2",
-  "description": "Review animation in motion, repair broken poses and export the result with a reversible edit log.",
+  "version": "0.22.0",
+  "description": "Repair animation through a conversation in a compatible file workspace.",
   "extensions": {
     "com.openai": {
       "interface": {
-        "displayName": "Animation Fix",
-        "shortDescription": "Find, repair and review broken animation frames",
-        "longDescription": "Review an uploaded animation in motion, check proposed repairs against surrounding movement and return a video comparison and edit log. Requires a chat with video understanding and Python file processing.",
+        "displayName": "Animation Fix · Chat only",
+        "shortDescription": "Repair an animation from a chat attachment",
+        "longDescription": "Describe a change and review the comparison clip in chat. Requires video understanding and Python file tools. For the local player, use Animation Fix Studio in ChatGPT desktop.",
         "category": "Creative",
         "brandColor": "#53EDCD",
         "defaultPrompt": [
-          "Automatically repair this animation in motion and export the result.",
-          "Review the edits in my animation project.",
-          "Repair a specific frame using its neighbors as references."
+          "Repair this animation from my description and show the comparison here.",
+          "Review the changes in this clip and flag unresolved issues."
         ]
       }
     }

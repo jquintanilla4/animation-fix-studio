@@ -2,6 +2,7 @@
 from fractions import Fraction
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess as sp
 from uuid import uuid4
@@ -11,6 +12,12 @@ import numpy as np
 from studio import frames, index, load, probe, require, source_path, write_image, visual_history
 
 MODEL_SHA256 = '4da60c1f20d42dba4f21503140940aa48a488585ead977532bf22e95a0319327'
+
+
+def model_path():
+    local = Path('.models/rife.onnx')
+    cached = os.environ.get('ANIMATION_FIX_RIFE')
+    return (Path(cached) if cached and not local.is_file() else local).resolve()
 
 
 def interpolator(model):
@@ -128,6 +135,6 @@ if __name__=='__main__':
     import argparse
     parser=argparse.ArgumentParser()
     parser.add_argument('project',type=Path)
-    parser.add_argument('--model',type=Path,default=Path('.models/rife.onnx'))
+    parser.add_argument('--model',type=Path,default=model_path())
     args=parser.parse_args()
     print(render(args.project,load(args.project),args.model))

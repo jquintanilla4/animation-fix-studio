@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>New repair · Animation Fix Studio</title>
+<link rel="stylesheet" href="new.css">
+<script src="scrub.js" defer></script>
+<script src="new.js" defer></script>
+</head>
+<body>
+<header>
+  <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M12 4H6q-2 0-2 2v6m16-8h6q2 0 2 2v6M4 20v6q0 2 2 2h6m16-8v6q0 2-2 2h-6"/><path d="M16 5q1 10 11 11-10 1-11 11-1-10-11-11 10-1 11-11" fill="currentColor" stroke="none"/></svg>
+  <strong>Animation Fix Studio</strong>
+  <details id="recent">
+    <summary aria-label="Recent repairs">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5v5h5M3.3 10a9 9 0 1 1 1.6 7M12 7v5l3.5 2"/></svg>
+      <span>Recent repairs</span>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+    </summary>
+    <div id="recentList" aria-live="polite"></div>
+  </details>
+</header>
+<main>
+  <h1>New repair</h1>
+  <form id="request">
+    <fieldset>
+      <section id="clip" aria-label="Video to fix">
+        <input type="file" id="videoFile" accept=".mp4,.webm,.m4v,.mov" hidden>
+        <button type="button" id="choose">
+          <svg class="stars" aria-hidden="true" viewBox="0 0 840 420" preserveAspectRatio="xMidYMid slice">
+            <defs>
+              <path id="glint" fill="currentColor" stroke="none" d="M0-6Q.5-.5 6 0Q.5.5 0 6Q-.5.5-6 0Q-.5-.5 0-6"/>
+              <g id="dust">
+                <path stroke-width="1.6" d="M14 39h0M42 128h0M96 16h0M127 90h0M168 129h0M201 51h0M244 95h0M297 28h0M338 91h0M388 12h0M356 124h0"/>
+                <path opacity=".55" d="M21 85h0M73 60h0M82 101h0M151 36h0M183 66h0M212 112h0M243 11h0M281 81h0M321 62h0M376 99h0"/>
+                <path stroke-width="3" d="M58 27h0M105 116h0M229 76h0M307 112h0M369 48h0"/>
+              </g>
+            </defs>
+            <use href="#dust"/>
+            <use href="#dust" transform="translate(837 145) rotate(180)"/>
+            <use href="#dust" transform="translate(26 420) scale(1 -1)"/>
+            <use href="#dust" transform="translate(821 266) scale(-1 1)"/>
+            <path d="M24 236h0M72 180h0M145 254h0M163 169h0M203 232h0M269 192h0M577 193h0M632 250h0M673 208h0M756 164h0M804 250h0"/>
+            <g color="var(--accent)" opacity=".85">
+              <use href="#glint" x="145" y="69"/>
+              <use href="#glint" x="704" y="304"/>
+              <use href="#glint" transform="translate(286 327) scale(.76)"/>
+              <use href="#glint" transform="translate(548 84) scale(.63)"/>
+            </g>
+            <use href="#glint" transform="translate(91 270) scale(.56)"/>
+            <use href="#glint" transform="translate(227 155) scale(.7)"/>
+            <use href="#glint" transform="translate(379 44) scale(.5)"/>
+            <use href="#glint" transform="translate(485 362) scale(.58)"/>
+            <use href="#glint" transform="translate(615 217) scale(.68)"/>
+            <use href="#glint" transform="translate(753 92) scale(.8)"/>
+          </svg>
+          <span class="upload"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 16V3m-5.5 5.5L12 3l5.5 5.5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg>Choose video</span>
+          <span class="hint">or drop a video here</span>
+        </button>
+        <div id="preview" hidden>
+          <video id="player" controls playsinline muted></video>
+          <div id="scrubber" role="group" aria-label="Frame controls" hidden>
+            <div class="playback">
+              <button type="button" id="prevFrame" aria-label="Previous frame" title="Previous frame (←)"><svg viewBox="0 0 24 24"><path d="M6 5v14M19 5 9 12l10 7Z"/></svg></button>
+              <button type="button" id="playClip" aria-label="Play" title="Play or pause (Space)">
+                <svg viewBox="0 0 24 24"><path d="M6 3L21 12 6 21Z"/><path d="M5 4h5v16H5zM14 4h5v16h-5z"/></svg>
+              </button>
+              <button type="button" id="nextFrame" aria-label="Next frame" title="Next frame (→)"><svg viewBox="0 0 24 24"><path d="M18 5v14M5 5l10 7-10 7Z"/></svg></button>
+              <div id="frameCount"><b id="frameNow"></b> / <span id="frameTotal"></span></div>
+            </div>
+            <div class="ruler">
+              <div class="rail" id="markedBands" aria-hidden="true"></div>
+              <input type="range" id="frameSeek" aria-label="Source frame" min="1" step="1" value="1">
+            </div>
+            <div class="marks">
+              <button type="button" id="markIn" title="Optional. Start a range here (I), then move to its end (O). Otherwise Studio finds the frames.">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg>Mark range
+              </button>
+              <button type="button" id="markOut" title="Finish this range (O)" hidden>
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m5 12 5 5 10-11"/></svg>Set end
+              </button>
+            </div>
+            <div class="sound">
+              <button type="button" id="sound" aria-label="Unmute" title="Toggle sound"><svg viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3z"/><path d="M16 9l6 6m0-6-6 6"/><path d="M16 8q4 4 0 8m3-11q7 7 0 14"/></svg></button>
+              <button type="button" id="expand" title="Full screen" aria-label="Toggle full screen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
+            </div>
+          </div>
+          <div id="ranges" role="group" aria-label="Repair ranges" hidden>
+            <span>Repair only</span>
+            <div id="rangeList"></div>
+            <span id="draftRange" hidden></span>
+            <button type="button" id="cancelRange" title="Cancel this range (Esc)" hidden>Cancel</button>
+            <button type="button" id="clearRanges" title="Return to automatic frame selection">Clear all</button>
+          </div>
+          <div class="transport">
+            <span id="clipName"></span>
+            <span id="frameInfo" role="status"></span>
+            <time id="frameTime"></time>
+            <button type="button" id="replace">Replace</button>
+            <button type="button" id="removeClip" aria-label="Remove video" title="Remove video"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+          </div>
+        </div>
+      </section>
+      <section id="refs" aria-label="Repair instructions and references">
+        <div class="line">
+          <label for="prompt">What should change?</label>
+          <output id="count" for="prompt">0 / 400</output>
+        </div>
+        <textarea id="prompt" maxlength="400" rows="2" placeholder="Describe the fix, like “Add a dark outline around the robot’s eyes.”"></textarea>
+        <div id="list"></div>
+        <input type="file" id="refFiles" multiple accept=".png,.jpg,.jpeg,.webp,.mov,.mp4,.m4v,.webm" hidden>
+        <div class="bar">
+          <button id="add" type="button" title="Add up to four reference images or videos. Clips are sampled as stills.">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="1.6"/><path d="m4 18 4-4 3 3 5-6 5 6"/></svg>
+            Add references
+          </button>
+          <button id="mic" type="button" aria-pressed="false" aria-label="Dictate" title="Dictate. Your browser may send speech to its dictation service.">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3M9 22h6"/></svg>
+            <span>Dictate</span>
+          </button>
+          <button id="continue" type="submit" aria-describedby="usage"><span>Start repair</span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+        </div>
+        <p id="speech" role="status"></p>
+      </section>
+    </fieldset>
+    <section id="processing" aria-label="Repair progress" hidden>
+      <ol id="steps">
+        <li>Upload<output id="sent" aria-live="off"></output><div class="track"><i></i></div></li>
+        <li>Prepare<span id="frames"></span><div class="track"><i></i></div></li>
+        <li>Repair<span id="sections"></span><div class="track"><i></i></div></li>
+      </ol>
+      <div class="line">
+        <div role="status" aria-atomic="true"><strong id="stage"></strong><p id="detail"></p></div>
+        <button id="stop" type="button" hidden>Stop</button>
+      </div>
+    </section>
+    <p id="status" role="status"></p>
+    <footer>
+      <span id="usage"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 15v2"/></svg>Up to 4 passes this round. Sends silent footage, your note and reference previews to OpenAI via Codex. ChatGPT limits apply.</span>
+      <span>MP4, MOV or WebM · 1 GB total</span>
+    </footer>
+  </form>
+</main>
+</body>
+</html>

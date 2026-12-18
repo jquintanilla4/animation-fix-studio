@@ -1,5 +1,6 @@
 """Run with .venv/bin/python -m unittest discover -s tests -v."""
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ import studio
 import passes
 import persistent
 import astra
+import intake
 import smooth
 from continuity import detect
 from transfer import transfer
@@ -40,6 +42,133 @@ def audio_hash(file):
 
 
 class Repairs(unittest.TestCase):
+    def upload(self, files, focus='Match both eyes.',marked=None):
+        header=json.dumps(dict(focus=focus,range=marked,files=[
+            dict(name=name, size=len(body), lastModified=1700000000000)
+            for name,body in files])).encode()
+        payload=len(header).to_bytes(4,'big')+header+b''.join(body for _,body in files)
+        return BytesIO(payload),len(payload)
+
+    def test_preview_timing_and_marks_match_scanned_source(self):
+        with TemporaryDirectory() as folder, patch.object(Path,'cwd',return_value=Path(folder).resolve()):
+            video=Path(folder)/'test.mp4'
+            clip(video)
+            raw=video.read_bytes()
+            timing=intake.preview_timing(BytesIO(raw),len(raw))
+            self.assertEqual(timing,dict(count=12,first=0.,fps=24000/1001))
+            self.assertFalse((Path(folder)/'projects').exists())
+            with self.assertRaisesRegex(ValueError,'Incomplete upload'):
+                intake.preview_timing(BytesIO(raw),len(raw)+1)
+            files=[('shot.mp4',raw)]
+            with self.assertRaisesRegex(ValueError,'valid frame range'):
+                intake.create_project(*self.upload(files,marked=[3,13]))
+            self.assertFalse(list((Path(folder)/'projects').iterdir()))
+            p=intake.create_project(*self.upload(files,marked=[6,6]))
+            m=studio.load(p)
+            self.assertEqual(m['request']['ranges'],[[6,6]])
+            self.assertEqual((m['count'],m['fps']),(timing['count'],timing['fps']))
+            with patch.object(astra,'invoke',return_value=dict(repairs=[dict(kind='motion',passes=5)])) as choose:
+                self.assertEqual(astra.plan_repairs(p,m,p/'plan',Event())[0],
+                                 dict(start=6,end=6,mode='astra',limit=4))
+                self.assertNotIn('start',choose.call_args.args[3]['repairs']['items']['properties'])
+            m['request']=dict(focus='',references=[],range=[1,7])
+            self.assertEqual(astra.plan_repairs(p,m,p/'plan',Event())[0],
+                             dict(start=1,end=7,mode='sequence',limit=4))
+
+    def test_upload_bundles_source_and_scopes_reference_previews(self):
+        with TemporaryDirectory() as folder, patch.object(Path,'cwd',return_value=Path(folder).resolve()):
+            video=Path(folder)/'test.mp4'
+            clip(video)
+            png=cv.imencode('.png',np.full((20,40,3),120,np.uint8))[1].tobytes()
+            files=[('clip.mp4',video.read_bytes()),('ref.png',png),('clip.mp4',video.read_bytes())]
+            p=intake.create_project(*self.upload(files))
+            manifest=json.loads((p/'project.json').read_text())
+            self.assertEqual(manifest['source'],'assets/clip.mp4')
+            self.assertEqual(manifest['mtime'],1700000000000000000)
+            self.assertEqual(manifest['edits'],[])
+            self.assertEqual(manifest['request'],dict(focus='Match both eyes.',references=['ref.png','clip.mp4']))
+            self.assertTrue((p/'.animation-fix-project').exists())
+            self.assertEqual((p/'assets/references/1/original.png').read_bytes(),png)
+            p=p.rename(Path(folder)/'moved')
+            with astra.reference_material(p,studio.load(p)):
+                a,b=astra._references.get()
+                self.assertEqual(cv.imread(str(a)).shape,(20,40,3))
+                self.assertEqual(cv.imread(str(b)).shape,(180,960,3))
+            self.assertFalse(astra._references.get())
+            self.assertEqual(len(list(studio.frames(p,studio.load(p)))),12)
+
+    def test_new_repair_without_references(self):
+        with TemporaryDirectory() as folder, patch.object(Path,'cwd',return_value=Path(folder).resolve()):
+            video=Path(folder)/'test.mp4'
+            clip(video)
+            p=intake.create_project(*self.upload([('shot.mp4',video.read_bytes())],''))
+            m=studio.load(p)
+            self.assertEqual(m['request'],dict(focus='',references=[]))
+            with patch.object(astra,'invoke') as model:
+                self.assertEqual(astra.plan_repairs(p,m,p/'plan',Event())[0],
+                                 dict(mode='sequence',start=1,end=12,limit=4))
+                model.assert_not_called()
+
+    def test_background_plan_uses_the_note_numbered_clip_and_reference(self):
+        with TemporaryDirectory() as folder, patch.object(Path,'cwd',return_value=Path(folder).resolve()):
+            video=Path(folder)/'test.mp4'
+            clip(video)
+            png=cv.imencode('.png',np.full((20,40,3),120,np.uint8))[1].tobytes()
+            p=intake.create_project(*self.upload([('shot.mp4',video.read_bytes()),('eyes.png',png)],
+                                                'Match the outlines on frames 2 through 9.'))
+            m=studio.load(p)
+            def choose(directory,images,prompt,fields,stop):
+                self.assertIn(m['request']['focus'],prompt)
+                self.assertEqual(images,[p/'sheets/00001.jpg'])
+                self.assertEqual(list(astra._references.get()),[p/'assets/references/1/preview.png'])
+                return dict(repairs=[dict(kind='detail',start=2,end=9,passes=20)])
+            with patch.object(astra,'invoke',side_effect=choose):
+                self.assertEqual(astra.plan_repairs(p,m,p/'plan',Event())[0],
+                                 dict(mode='astra',start=2,end=9,limit=4))
+            self.assertFalse(astra._references.get())
+            with patch.object(astra,'invoke',return_value=dict(repairs=[dict(kind='motion',start=2,end=3,passes=2)])):
+                self.assertEqual(astra.plan_repairs(p,m,p/'plan',Event())[0]['mode'],'astra')
+            with patch.object(astra,'invoke',return_value=dict(repairs=[dict(kind='motion',start=5,end=13,passes=4)])):
+                with self.assertRaisesRegex(ValueError,'requested range'):
+                    astra.plan_repairs(p,m,p/'plan',Event())[0]
+
+    def test_multiple_ranges_are_optional_sorted_and_disjoint(self):
+        self.assertEqual(intake.marked_ranges({'ranges':[]},12),[])
+        self.assertEqual(intake.marked_ranges({'ranges':[[9,11],[1,3],[2,5],[9,11],[6,6]]},12),
+                         [[1,5],[6,6],[9,11]])
+        for bad in (None,[1,2],[[1,2],[4,3]],[[1,2],[3,13]],[[True,4]]):
+            with self.assertRaises(ValueError):
+                intake.marked_ranges({'ranges':bad},12)
+        with TemporaryDirectory() as folder:
+            p=Path(folder)
+            (p/'sheets').mkdir()
+            (p/'sheets/00001.jpg').touch()
+            m=dict(count=12,fps=24,request=dict(focus='Fix frame 3 and motion from frames 8 through 12',references=[]))
+            answers=[dict(kind='detail',start=3,end=3,passes=2,instruction='Fix frame 3'),dict(kind='motion',start=8,end=12,passes=6,instruction='Fix motion')]
+            with patch.object(astra,'invoke',return_value=dict(repairs=answers)) as model:
+                self.assertEqual(astra.plan_repairs(p,m,p/'plan',Event()),
+                                 [dict(mode='astra',start=3,end=3,limit=2,instruction='Fix frame 3'),
+                                  dict(mode='sequence',start=8,end=12,limit=4,instruction='Fix motion')])
+                model.assert_called_once()
+            m['request']['ranges']=[[2,4],[8,12]]
+            with patch.object(astra,'invoke',return_value=dict(repairs=answers[:1])):
+                with self.assertRaisesRegex(ValueError,'every repair range'):
+                    astra.plan_repairs(p,m,p/'plan',Event())
+
+    def test_invalid_upload_does_not_register_or_leave_a_partial_project(self):
+        with TemporaryDirectory() as folder, patch.object(Path,'cwd',return_value=Path(folder).resolve()), \
+                patch.object(intake,'retain') as register:
+            video=Path(folder)/'test.mp4'
+            clip(video)
+            valid=('shot.mp4',video.read_bytes())
+            for files in ([],[('../test.mp4',b'x')],[('bad.mp4',b'x')],[valid,('bad.png',b'x')],[valid]*6):
+                with self.assertRaises(ValueError):
+                    intake.create_project(*self.upload(files))
+            with self.assertRaises(ValueError):
+                intake.create_project(*self.upload([valid],'x'*401))
+            self.assertFalse(list((Path(folder)/'projects').iterdir()))
+            register.assert_not_called()
+
     def test_projects_survive_cleanup_of_source_project(self):
         with TemporaryDirectory() as folder:
             root = Path(folder).resolve()/'projects'
@@ -340,6 +469,11 @@ class Repairs(unittest.TestCase):
             m=studio.decide(p,pending['id'],'applied')
             second=studio.export(p,m)
             self.assertNotEqual(output,second)
+            exact=studio.export(p,m,lossless=True)
+            self.assertNotEqual(second,exact)
+            self.assertEqual(audio_hash(file),audio_hash(exact))
+            for (_,expected),decoded in zip(studio.frames(p,m),studio.raw_frames(exact),strict=True):
+                np.testing.assert_array_equal(decoded,expected)
             import turn
             paired=second.with_suffix('.compare.mp4')
             self.assertFalse(output.with_suffix('.compare.mp4').exists())

@@ -20,11 +20,12 @@ def require(cond, msg):
         raise ValueError(msg)
 
 
-def probe(path):
+def frame_timing(path, *, upload=False):
+    restrictions=['-protocol_whitelist','file','-format_whitelist','mov,matroska,webm'] if upload else []
     data = json.loads(sp.check_output([
-        'ffprobe', '-v', 'error', '-select_streams', 'V:0', '-show_entries',
+        'ffprobe', '-v', 'error', *restrictions, '-select_streams', 'V:0', '-show_entries',
         'stream=avg_frame_rate,r_frame_rate,width,height,start_time:frame=best_effort_timestamp_time',
-        '-of', 'json', str(path)]))
+        '-of', 'json', str(path)],timeout=120 if upload else None))
     require(data.get('streams') and data.get('frames'), 'No playable video stream.')
     stream = data['streams'][0]
     times = np.array([float(f['best_effort_timestamp_time']) for f in data['frames']])
@@ -32,7 +33,11 @@ def probe(path):
     require(rate > 0 and len(times) >= 3, 'Need at least three timed frames.')
     require(np.max(abs(times-times[0]-np.arange(len(times))/float(rate))) < .002,
             'Variable frame timing. Make a constant-rate working copy first to preserve frame numbering.')
-    return str(rate), len(times)
+    return str(rate), len(times), float(times[0])
+
+
+def probe(path):
+    return frame_timing(path)[:2]
 
 
 def write_image(path, data):
@@ -188,9 +193,10 @@ def repeat_hints(history, n, hints):
                           lag=lag, distance=round(deltas[lag-1],2)))
 
 
-def scan(p, source, automatic=False):
+def scan(p, source, automatic=False, *, sequence=False):
     source = source.resolve(strict=True)
     rate, count = probe(source)
+    require(not sequence or count>=4,'Select at least four frames for a sequence.')
     p = p.resolve()
     p.mkdir(parents=True, exist_ok=False)
     if 'projects' in p.parent.parts:
@@ -323,43 +329,57 @@ def native_preview(p,m,target):
         tmp.unlink(missing_ok=True)
 
 
-def export(p, m):
+def export(p, m, *, lossless=False):
     require(not any(e['status']=='pending' and e.get('priorIds') for e in m['edits']),
             'Apply the proposed sequence or restore the previous pass before export.')
     source=source_path(m)
     out=p/'exports'
     out.mkdir(exist_ok=True)
-    target=out/f"{source.stem}-repaired-{m['revision'][:8]}.mp4"
+    suffix='-lossless' if lossless else ''
+    target=out/f"{source.stem}-repaired-{m['revision'][:8]}{suffix}.mp4"
     if target.exists() and target.with_suffix('.json').exists():
         native_preview(p,m,target)
         return target
-    temp=out/(uuid4().hex+'.mp4')
+    write_movie(target,m,frames(p,m),lossless=lossless)
+    native_preview(p,m,target)
+    report={k:v for k,v in m.items() if k not in ('source','mtime','size','history','hints')}
+    if lossless:
+        report['videoEncoding']='H.264 lossless RGB'
+    report['visualHistory']=visual_history(m)
+    target.with_suffix('.json').write_text(json.dumps(report,indent=2,ensure_ascii=False))
+    return target
+
+
+def write_movie(target,m,images,*,lossless=False):
+    """Encode an explicit frame stream at the original cadence with the source audio."""
+    source=source_path(m)
+    temp=target.parent/(uuid4().hex+'.mp4')
     aac = sp.check_output(['ffprobe','-v','error','-select_streams','a:0','-show_entries',
                           'stream=codec_name','-of','csv=p=0',str(source)]).strip()==b'aac'
+    # A 4:2:0 conversion changes even untouched pixels. Keep a separate RGB
+    # master for exact decoded-pixel comparisons and the regular web cut for UI.
+    codec=(['-c:v','libx264rgb','-crf','0','-pix_fmt','bgr24'] if lossless else
+           ['-c:v','libx264','-crf','14','-pix_fmt','yuv420p'])
     cmd=['ffmpeg','-nostdin','-v','error','-f','rawvideo','-pix_fmt','bgr24','-s',
          f"{m['width']}x{m['height']}",'-framerate',m['rate'],'-i','pipe:0','-i',str(source),
-         '-map','0:v:0','-map','1:a:0?','-map_metadata','1','-c:v','libx264','-preset','fast',
-         '-crf','14','-pix_fmt','yuv420p','-c:a','copy' if aac else 'aac','-movflags','+faststart',str(temp)]
+         '-map','0:v:0','-map','1:a:0?','-map_metadata','1',*codec,'-preset','fast',
+         '-c:a','copy' if aac else 'aac','-movflags','+faststart',str(temp)]
     try:
         with sp.Popen(cmd,stdin=sp.PIPE) as ff:
-            for _, f in frames(p,m):
+            for _, f in images:
                 ff.stdin.write(f.tobytes())
             ff.stdin.close()
             require(ff.wait()==0,'FFmpeg export failed.')
         require(probe(temp)==(m['rate'],m['count']), 'Output timing mismatch.')
         temp.replace(target)
-        native_preview(p,m,target)
-        report={k:v for k,v in m.items() if k not in ('source','mtime','size','history','hints')}
-        report['visualHistory']=visual_history(m)
-        target.with_suffix('.json').write_text(json.dumps(report,indent=2,ensure_ascii=False))
     finally:
         temp.unlink(missing_ok=True)
-    return target
 
 
 def main():
     parser=argparse.ArgumentParser()
     sub=parser.add_subparsers(dest='action',required=True)
+    sub.add_parser('new',help='Open the new repair page').add_argument('--port',type=int,default=0)
     for action in ['scan','context','propose','decide','export','serve','auto']:
         s=sub.add_parser(action)
         s.add_argument('project',type=Path)
@@ -367,8 +387,12 @@ def main():
             s.add_argument('video',type=Path)
         if action=='auto':
             s.add_argument('--focus',default='')
-            s.add_argument('--sequence',action='store_true',help='Review whole movements together')
-            s.add_argument('--passes',type=int,choices=range(1,9))
+            mode=s.add_mutually_exclusive_group()
+            mode.add_argument('--sequence',action='store_true',help='Review whole movements together')
+            mode.add_argument('--gaze',action='store_true',help='Track gaze at source rate')
+            s.add_argument('--frames',nargs=2,type=int,metavar=('START','END'))
+            s.add_argument('--passes',type=int,choices=range(1,9),help='Lower the pass limit for each section')
+            s.add_argument('--persistent',action='store_true',help='Allow up to eight passes per motion or gaze section for this round')
         if action=='context':
             s.add_argument('start',type=int)
             s.add_argument('end',type=int)
@@ -388,20 +412,33 @@ def main():
             s.add_argument('status',choices=['pending','original','applied'])
         if action=='serve':
             s.add_argument('--port',type=int,default=0)
+        if action=='export':
+            s.add_argument('--lossless',action='store_true',help='Separate exact RGB master')
     a=parser.parse_args()
+    if a.action=='new':
+        from review import serve
+        return serve(None,a.port)
     p=a.project.resolve()
     if a.action=='scan': scan(p,a.video)
     if a.action=='auto':
         from review import serve
         require(len(a.focus)<=400,'Review notes must fit in 400 characters.')
-        require(a.sequence or (a.passes or 2)<=4,'Use at most four pose passes.')
-        scan(p,a.video,automatic=True)
-        serve(p,0,dict(mode='sequence' if a.sequence else 'astra',start=1,end=load(p)['count'],
-                       focus=a.focus,limit=a.passes or (8 if a.sequence else 2)))
+        require(a.sequence or a.gaze or (a.passes or 2)<=4,'Use at most four pose passes.')
+        require(a.persistent or (a.passes or 2)<=4,'Use --persistent to request more than four passes.')
+        if a.frames:
+            require(1<=a.frames[0]<=a.frames[1]<=probe(a.video)[1],'Invalid source range.')
+            require(not a.sequence or a.frames[1]-a.frames[0]>=3,'Select at least four frames for a sequence.')
+        scan(p,a.video,automatic=True,sequence=a.sequence)
+        start,end=a.frames or (1,load(p)['count'])
+        options=dict(mode='gaze' if a.gaze else 'sequence' if a.sequence else 'astra',
+                     start=start,end=end,focus=a.focus,persistent=a.persistent)
+        if a.passes is not None:
+            options['limit']=a.passes
+        serve(p,0,options)
     if a.action=='context': context(p,a.start,a.end,a.proposed,a.original)
     if a.action=='propose': propose(p,a)
     if a.action=='decide': decide(p,a.id,a.status)
-    if a.action=='export': print(export(p,load(p)))
+    if a.action=='export': print(export(p,load(p),lossless=a.lossless))
     if a.action=='serve':
         from review import serve
         serve(p,a.port)

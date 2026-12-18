@@ -6,8 +6,10 @@ const canvases = all('canvas');
 const contexts = canvases.map(c => c.getContext('2d',{alpha:false}));
 const colors = ['#ffbf67','#b99aff','#70caff','#53edcd','#ff93b5'];
 const images = new Map();
-let project, current=1, selected, zoom=false, loop=false, saving=false;
+let project, current=1, selected, zoom=1, loop=false, saving=false;
+let centerX=.5,centerY=.5,panDrag=null;
 let smooth=false, paired=false, startAt=1;
+let watchVersion=0;
 const pad=(n,len=2)=>String(n).padStart(len,'0');
 const stamp=n=>pad(Math.floor(n/60))+':'+pad(Math.floor(n%60));
 const inEdit=(e,n)=>e.start<=n && Math.floor(n)<=e.end;
@@ -58,12 +60,17 @@ function icon(el,name){
   el.innerHTML='<svg aria-hidden="true"><use href="#'+name+'"/></svg>';
 }
 function message(text){
-  $('result').hidden=false;
-  $('result').textContent=text;
+  const result=$('result');
+  result.hidden=false;
+  result.textContent=text;
+  const close=node(result,'button','','×');
+  close.setAttribute('aria-label','Dismiss message');
+  close.onclick=()=>{result.hidden=true};
 }
+const tabHeaders={};
 async function api(route,body){
-  const res=await fetch(route,body ? {method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({revision:project.revision,...body})} : {});
+  const res=await fetch(route,body ? {method:'POST',headers:{...tabHeaders,'Content-Type':'application/json'},
+    body:JSON.stringify({revision:project.revision,...body})} : {headers:tabHeaders});
   const data=await res.json();
   if(!res.ok)throw Error(data.error||'Could not read project.');
   return data;
@@ -83,31 +90,113 @@ function patch(n){
 }
 function region(){
   const {width:w,height:h}=project;
-  if(!zoom || !selected)return [0,0,w,h];
+  if(zoom===1)return [0,0,w,h];
+  if(zoom!=='auto'){
+    const bw=w/zoom,bh=h/zoom;
+    return [Math.max(0,Math.min(w-bw,w*centerX-bw/2)),
+            Math.max(0,Math.min(h-bh,h*centerY-bh/2)),bw,bh];
+  }
+  if(!selected)return [0,0,w,h];
+  // Keep both eyes visible through a head turn, bridging closed lids only for the camera.
+  const checks=selected.checks;
+  const track=checks?.metrics?.track || checks?.track;
+  if(track && (checks.plan?.action==='gaze' || checks.reference)){
+    const keys=Object.keys(track).map(Number);
+    const first=keys.findLast(n=>n<=current) ?? keys[0];
+    const last=keys.find(n=>n>=current) ?? keys.at(-1);
+    const t=last===first?0:(current-first)/(last-first);
+    const [left,top,width,height]=track[first].box.map((v,i)=>v+(track[last].box[i]-v)*t);
+    const side=checks.reference==='screen-right' || checks.plan?.target==='screen-left'?1:-1;
+    const both=checks.plan?.target==='both';
+    const cx=left+width*(both ? .5 : .5+side*.85),cy=top+height/2;
+    const k=Math.min(1,Math.max(...keys.map(n=>Math.max(
+      (both?1.65:5)*track[n].box[2]/w,1.5*track[n].box[3]/h))));
+    return [Math.max(0,Math.min(w-w*k,cx-w*k/2)),Math.max(0,Math.min(h-h*k,cy-h*k/2)),w*k,h*k];
+  }
   const [x,y,bw,bh]=selected.box;
   const k=Math.min(.72,1.25*Math.max(bw/w,bh/h));
   return [Math.max(0,Math.min(w-w*k,x+bw/2-w*k/2)),Math.max(0,Math.min(h-h*k,y+bh/2-h*k/2)),w*k,h*k];
 }
+function setZoom(level){
+  const [x,y,w,h]=region();
+  centerX=(x+w/2)/project.width;
+  centerY=(y+h/2)/project.height;
+  zoom=level==='auto' && selected?'auto':Number(level)||1;
+  const custom=$('freeZoom');
+  custom.hidden=true;
+  custom.value='';
+  if(![...$('zoomLevel').options].some(o=>o.value===String(zoom))){
+    custom.textContent=zoom.toFixed(1)+'×';
+    custom.value=String(zoom);
+    custom.hidden=false;
+  }
+  $('zoomLevel').value=String(zoom);
+  $('zoomLevel').classList.toggle('follow',zoom==='auto');
+  $('crop').setAttribute('aria-pressed',zoom!==1);
+  $('crop').title=zoom!==1?'Fit both views':selected?'Follow selected fix':'Zoom in';
+  for(const canvas of canvases){
+    canvas.classList.toggle('pannable',zoom!==1);
+    canvas.title=zoom===1?'Click to play or pause':'Drag to pan both views · Double-click to fit';
+  }
+  draw(current);
+}
+function bindPan(canvas){
+  canvas.onclick=()=>{if(zoom===1)toggle()};
+  canvas.ondblclick=()=>{if(zoom!==1)setZoom(1)};
+  canvas.onpointerdown=event=>{
+    if(zoom===1 || event.button!==0 || panDrag)return;
+    event.preventDefault();
+    const [x,y,w,h]=region();
+    panDrag={id:event.pointerId,x,y,w,h,startX:event.clientX,startY:event.clientY,
+          bounds:canvas.getBoundingClientRect()};
+    canvas.setPointerCapture(event.pointerId);
+    canvas.classList.add('panning');
+  };
+  canvas.onpointermove=event=>{
+    if(!panDrag || event.pointerId!==panDrag.id)return;
+    const {x,y,w,h,startX,startY,bounds}=panDrag;
+    if(zoom==='auto')setZoom(project.width/w);
+    centerX=(x+w/2-(event.clientX-startX)*w/bounds.width)/project.width;
+    centerY=(y+h/2-(event.clientY-startY)*h/bounds.height)/project.height;
+    draw(current);
+  };
+  canvas.onlostpointercapture=canvas.onpointercancel=canvas.onpointerup=event=>{
+    if(panDrag?.id!==event.pointerId)return;
+    panDrag=null;
+    canvas.classList.remove('panning');
+  };
+}
 function draw(n){
   if(video.readyState<2)return;
   current=frame(smooth?n:Math.floor(n));
-  const e=editsAt(current);
+  const {view,trial:displayed}=currentSelection();
+  const edit=editsAt(current);
+  const e=view==='original' || (edit?.status==='pending' && view!=='proposed' && !smooth)?null:edit;
   const [x,y,w,h]=region();
-  const img=smooth||paired?null:patch(current);
+  const img=smooth||paired||!e?null:patch(current);
   contexts.forEach((ctx,i)=>{
     const src=i && img?.naturalWidth ? img : video;
     const sw=(src.videoWidth || src.naturalWidth)/(smooth||paired?2:1);
     const k=sw/project.width;
     const v=(src.videoHeight || src.naturalHeight)/project.height;
-    ctx.drawImage(src,x*k+(smooth||paired?i*sw:0),y*v,w*k,h*v,0,0,ctx.canvas.width,ctx.canvas.height);
+    ctx.drawImage(src,x*k+((smooth||paired) && view!=='original'?i*sw:0),y*v,w*k,h*v,0,0,ctx.canvas.width,ctx.canvas.height);
+    const crop=i && trialFrames?.get(current);
+    if(crop){
+      const sx=ctx.canvas.width/w,sy=ctx.canvas.height/h;
+      ctx.drawImage(crop.bitmap,(crop.x-x)*sx,(crop.y-y)*sy,crop.bitmap.width*sx,crop.bitmap.height*sy);
+    }
     const mark=ctx.canvas.nextElementSibling;
-    mark.hidden=!e || !video.paused || zoom;
+    mark.hidden=!e || !video.paused || zoom!==1;
     if(!mark.hidden){
       const [a,b,c,d]=e.box;
       Object.assign(mark.style,{left:a/w*100+'%',top:b/h*100+'%',width:c/w*100+'%',height:d/h*100+'%'});
     }
   });
-  $('after').textContent=e?.status==='pending'?'Proposed':e?.status==='original'?'Original':'After';
+  $('after').classList.toggle('preview',!!trialFrames || view==='smooth-proposal' || view==='proposed');
+  $('after').textContent=trialFrames?(displayed && validating(displayed)?'Unapproved · Validating':'Unapproved trial'):
+    view==='original'?'Original':view==='smooth-proposal'?'Unapproved proposal':smooth?'Higher frame rate':(!e || e.status==='original')?'Original · unchanged':
+    !paired && !img?.naturalWidth?'Original · patch unavailable':
+    e.status==='pending'?'Proposed':'Saved repair';
   $('time').textContent=clock(at(current));
   $('seek').value=current;
   $('head').style.left=position(current);
@@ -121,19 +210,19 @@ function seek(n,pause=true){
   $('head').style.left=position(current);
   $('seek').value=current;
 }
-const startLoop=()=>frame(range.start-Math.round(project.fps*.42));
-const endLoop=()=>frame(range.end+Math.round(project.fps*.42));
+// Keep a little context, without playing the neighboring repair.
+let loopStart,loopEnd;
 function tick(t,metadata){
   if(!video.paused && !video.seeking){
     const n=frame(1+Math.floor(metadata.mediaTime*project.fps/step()+.01)*step());
-    if(loop && n>endLoop())seek(startLoop(),false);
+    if(loop && n>loopEnd)seek(loopStart,false);
     else draw(n);
   }
   video.requestVideoFrameCallback(tick);
 }
 function toggle(){
   if(!video.paused){ video.pause(); return; }
-  if(loop && (current<startLoop() || current>=endLoop()))seek(startLoop());
+  if(loop && (current<loopStart || current>=loopEnd))seek(loopStart);
   else if(current>=project.count)seek(1);
   video.play().catch(err=>message(err.message));
 }
@@ -145,6 +234,7 @@ function select(e){
 }
 function render(){
   const {edits,count,fps}=project;
+  updateEditLog(project.session);
   const kinds=[...new Set(edits.map(e=>e.kind))];
   const applied=edits.filter(e=>e.status==='applied').length;
   const pending=edits.filter(e=>e.status==='pending').length;
@@ -155,7 +245,8 @@ function render(){
   if(!edits.length && !project.session?.job && !activeJob?.running){
     node($('edits'),'p','','No repairs recorded yet. Persistent mode can review the whole clip.');
   }
-  $('crop').disabled=!edits.length;
+  $('zoomLevel').querySelector('[value="auto"]').hidden=!selected;
+  if(zoom==='auto' && !selected)setZoom(1);
   const bands=new Map();
   for(const [i,kind] of (kinds.length?kinds:['Source']).entries()){
     const color=colors[i%colors.length];
@@ -255,6 +346,7 @@ async function change(event,e,status){
   try{
     const wasSmooth=smooth;
     project=await api(status==='restore'?'restore':'decision',{id:e.id,status});
+    clearTrial();
     $('runPanel').hidden=true;
     selected=project.edits.find(item=>item.start<=e.end && item.end>=e.start) || project.edits[0];
     images.clear();
@@ -262,6 +354,7 @@ async function change(event,e,status){
     modes();
     if(wasSmooth || paired || project.smooth)playback(project.smooth,selected?mid(selected):current);
     else select(selected);
+    setupTrials();
   }catch(err){ message(err.message) }
   finally{ saving=false }
 }
@@ -276,8 +369,10 @@ function modes(){
   el.disabled=el.length===1;
 }
 function playback(useSmooth,n){
+  clearTrial();
   video.pause();
   smooth=useSmooth;
+  updateExport();
   startAt=smooth?n:Math.floor(n);
   $('seek').step=step();
   $('mode').value=smooth?'smooth':'base';
@@ -286,83 +381,32 @@ function playback(useSmooth,n){
   video.playbackRate=Number($('speed').value);
   $('result').hidden=true;
 }
-let range, drag, sync=Promise.resolve();
-function setRange(start,end,share=true){
-  range={start,end};
-  $('rangeBand').style.left=position(start);
-  $('rangeBand').style.width=100*(end-start+1)/project.count+'%';
-  $('selection').textContent='F '+start+'–'+end+'  ·  '+clock(at(start))+' – '+clock(at(end));
-  if(share && !saving){
-    const body={...range,smooth,revision:project.revision};
-    sync=sync.then(()=>api('selection',body)).catch(err=>message('Could not share this range with chat. '+err.message));
-  }
-}
-function useEdit(edit,share=true){
-  const halo=haloRows(edit);
-  const bounds=halo.length && (edit.checks.outline || edit.checks.plan?.action==='halo')
-    ? [halo[0].frame,halo.at(-1).frame] : edit?.checks?.sequence;
-  setRange(bounds?.[0] || edit?.start || 1,bounds?.[1] || edit?.end || project.count,share);
-}
-function bindRange(){
-  const track=$('rangeTrack');
-  const locate=e=>{
-    const box=track.getBoundingClientRect();
-    return frame(1+Math.floor((e.clientX-box.left)*project.count/box.width));
-  };
-  track.onpointerdown=e=>{
-    if(saving || e.button!==0 || drag)return;
-    video.pause();
-    track.setPointerCapture(e.pointerId);
-    const edge=e.target.dataset.edge;
-    drag={id:e.pointerId,original:range,anchor:edge==='start'?range.end:edge==='end'?range.start:locate(e)};
-    if(!edge)setRange(drag.anchor,drag.anchor,false);
-  };
-  track.onpointermove=e=>{
-    if(e.pointerId!==drag?.id)return;
-    const n=locate(e);
-    setRange(Math.min(n,drag.anchor),Math.max(n,drag.anchor),false);
-    seek(n);
-  };
-  track.onpointerup=e=>{
-    if(e.pointerId!==drag?.id)return;
-    drag=null;
-    setRange(range.start,range.end);
-    seek(range.start);
-  };
-  track.onlostpointercapture=e=>{
-    if(e.pointerId!==drag?.id)return;
-    setRange(drag.original.start,drag.original.end,false);
-    drag=null;
-  };
-  $('markIn').onclick=()=>{
-    const n=Math.floor(current);
-    setRange(n,Math.max(n,range.end));
-  };
-  $('markOut').onclick=()=>{
-    const n=Math.floor(current);
-    setRange(Math.min(n,range.start),n);
-  };
-}
 function scope(){
   const {start,end}=span();
-  const ok=Number.isInteger(start)&&Number.isInteger(end)&&start>=1&&end>=start&&end<=project.count;
+  const ok=Number.isInteger(start)&&Number.isInteger(end)&&start>=(feedbackBase?.start??1)&&end>=start&&end<=(feedbackBase?.end??project.count);
   $('saveRequest').disabled=!ok;
-  $('scope').textContent=ok?clock(at(start))+' – '+clock(at(end))+
-    (end-start>=3?' · Sequence · Up to 8 passes per section':' · Pose · Up to 2 passes with GPT Image'):'Choose a valid range.';
+  $('scope').textContent=ok?clock(at(start))+' – '+clock(at(end))+' · Up to 4 passes this round':
+    feedbackBase?'Choose frames inside this pass, or select '+(hasApplied()?'Saved cut':'Original')+' for a different range.':'Choose a valid range.';
   if(ok)setRange(start,end);
 }
 function anotherPass(){
   if(saving)return;
+  try{trialRequest()}catch(err){message(err.message);return}
+  feedbackBase=currentSelection().trial;
   video.pause();
   $('first').value=range.start;
   $('last').value=range.end;
   for(const id of ['first','last']){
-    $(id).max=project.count;
+    $(id).min=feedbackBase?.start??1;
+    $(id).max=feedbackBase?.end??project.count;
     $(id).oninput=scope;
   }
   scope();
   $('passStatus').textContent='';
-  $('local').hidden=!project.canRender;
+  $('trialFeedback').textContent=feedbackBase?
+    'Starting from Pass '+feedbackBase.turn+' · F'+feedbackBase.start+'–'+feedbackBase.end+' (unapproved). Describe changes relative to the right pane. Studio will recheck the entire pass.':
+    hasApplied()?'Starting from the saved cut.':'Starting from the original.';
+  $('local').hidden=!!feedbackBase || !project.canRender;
   $('pass').showModal();
   $('note').focus();
 }
@@ -378,7 +422,9 @@ async function request(event){
   $('saveRequest').disabled=true;
   try{
     await sync;
-    const job=await api('feedback',{...span(),note,smooth});
+    const baseTrial=trialRequest();
+    if(baseTrial!==(feedbackBase?.url||''))throw Error('The selected pass changed. Reopen feedback.');
+    const job=await api('feedback',{...span(),note,smooth,baseTrial});
     $('note').value='';
     $('pass').close();
     follow(job);
@@ -386,6 +432,9 @@ async function request(event){
   finally{$('saveRequest').disabled=false}
 }
 function follow(job){
+  watchVersion++;
+  clearTrial();
+  draw(current);
   saving=true;
   for(const id of ['pass','automatic'])if($(id).open)$(id).close();
   $('result').hidden=true;
@@ -396,12 +445,13 @@ function follow(job){
 async function listen(){
   try{
     if(!saving){
+      const version=watchVersion;
       const job=await api('progress');
-      if(!saving && job.job && job.job!==activeJob?.job &&
+      if(version===watchVersion && !saving && job.job && job.job!==activeJob?.job &&
           (job.running || job.revision===project.revision || job.source==='chat'))follow(job);
     }
   }catch{/* Reconnect on the next poll. */}
-  finally{setTimeout(listen,2000)}
+  finally{setTimeout(listen,saving?750:400)}
 }
 async function timingPass(){
   if(saving)return;
@@ -417,6 +467,7 @@ async function timingPass(){
     modes();
     render();
     playback(false,mid(selected));
+    setupTrials();
     message(selected.prior?'New timing proposal. Apply it or return to the previous pass.':'New timing proposal. Apply it or keep the original.');
   }catch(err){$('passStatus').textContent=err.message}
   finally{
@@ -425,13 +476,10 @@ async function timingPass(){
   }
 }
 let activeJob=null;
-function downloads(file,double){
-  message('Saved '+file);
-  for(const [href,label] of [['movie','Download MP4'],['report','Edit log']]){
-    const a=node($('result'),'a','',label);
-    a.href=(double?'smooth-':'')+href;
-    a.download='';
-  }
+function updateEditLog(job){
+  const link=$('editLog');
+  link.hidden=!job?.output || job.running || job.revision!==project.revision;
+  if(!link.hidden)link.href=job.smooth?'smooth-report':'report';
 }
 function reviewEvidence(job){
   const rows=job.observations||[];
@@ -460,19 +508,35 @@ function reviewEvidence(job){
     const status=node(title,'span','',row.outcome);
     status.dataset.result=row.outcome;
     if(row.finding && row.finding!==row.reason)node(body,'p','',row.finding);
+    if(row.gazeGoal)node(body,'p','','Both eyes · '+row.gazeGoal);
     node(body,'p','explanation',row.reason);
+    for(const [key,label] of [['fullFrames','Full-shot frames'],['fullVideo','Full-shot playback']]){
+      const check=row.gazeScene?.[key];
+      if(!check)continue;
+      const passed=check.decision==='pass' && check.confidence==='high' && !check.flagged.length;
+      node(body,'p','',label+' · '+(passed?'Passed':'Needs review')+' · '+check.reason);
+      for(const frame of check.flagged){
+        const cue=node(body,'button','sourceCheck','F '+frame);
+        cue.onclick=()=>{
+          setZoom(1);
+          seek(frame);
+        };
+      }
+    }
     explainAgreement(body,row.approval);
     if(row.outcome==='Provisional'){
       node(body,'p','','Kept for refinement only. The export still uses the last approved cut.');
     }
     if(row.parentPass){
       const fixes=[];
+      if(row.refinement?.gaze && row.refinement.frames?.length)fixes.push('gaze on '+haloLabel(row.refinement.frames.map(frame=>({frame}))));
       if(row.refinement?.projection)fixes.push('front-facing pace');
       if(row.refinement?.turnFrames?.length)fixes.push('shoulder turn');
       if(row.refinement?.haloFrames?.length)fixes.push('outline cleanup');
       if(row.refinement?.edgeFrames?.length)fixes.push('edge detail at F '+row.refinement.edgeFrames.join(', '));
       if(row.refinement?.jitterFrames?.length)fixes.push('local motion');
       node(body,'p','','Built on pass '+row.parentPass+(fixes.length?' to refine '+fixes.join(', '):'')+'.');
+      if(row.refinement?.gaze && row.refinement.reason)node(body,'p','',row.refinement.reason);
     }
     for(const span of row.coatSpans||[]){
       const link=node(body,'button','sourceCheck','Coat edge · F '+span.start+'–'+span.end);
@@ -550,8 +614,41 @@ function reviewEvidence(job){
     if(row.recheck)node(body,'p','', 'Follow-up review · '+row.recheck);
   }
 }
+function showGazeChecks(checks,running){
+  const panel=$('gazeChecks');
+  // Older finished runs can contain a queued proposal that was never sent.
+  if(!running && checks && Object.values(checks).every(s=>s==='waiting'))checks=null;
+  panel.hidden=!checks;
+  panel.replaceChildren();
+  if(!checks)return;
+  const labels={frames:'Close-up frames',closeVideo:'Close-up motion',
+                fullFrames:'Full-shot frames',fullVideo:'Full-shot motion'};
+  const states={waiting:'Waiting',running:'Reviewing…',passed:'Passed',
+                flagged:'Needs review',failed:'Failed',cancelled:'Stopped'};
+  for(const [key,label] of Object.entries(labels)){
+    const row=node(panel,'div');
+    node(row,'span','',label);
+    const status=checks[key] || 'waiting';
+    node(row,'b','',states[status]).dataset.state=status;
+  }
+}
+function showPassChecks(job,trial){
+  const caption=$('checkCaption');
+  const checks=trial?trial.evidence?.checks:job?.mode==='gaze' && job.gazeChecks;
+  const turn=trial?.turn || job?.turn;
+  showGazeChecks(checks,job?.running);
+  caption.hidden=!turn || (!trial && $('gazeChecks').hidden);
+  caption.textContent=(trial?.previous?'Previous round · ':'')+'Pass '+turn+
+    (trial && !checks?' · Incomplete review':job?.running?' · Live checks':' · Review checks');
+}
 function showRun(job){
+  setupMarks(job);
+  if(job.running && job.ranges?.length>1 && activeJob?.rangeIndex!==job.rangeIndex)
+    setRange(job.start,job.end,false);
+  showPassChecks(job);
+  updateEditLog(job);
   activeJob=job;
+  liveTrials(job);
   $('runPanel').hidden=false;
   $('stopRun').hidden=!job.running;
   const deliveries={pending:'Report will be queued in the linked Codex chat.',queued:'Report queued in Codex.',
@@ -563,10 +660,16 @@ function showRun(job){
   $('delivery').dataset.alert=String(['failed','resume','unknown','unlinked'].includes(job.delivery));
   $('finding').textContent=job.running?(job.finding||''):job.observations?.length?'':[job.finding,job.verdict].filter(Boolean).join(' ');
   reviewEvidence(job);
-  const outcome=job.message==='No safer improvement'?'Kept current repair':job.message;
-  $('progress').textContent='F '+pad(job.start,4)+'–'+pad(job.end,4)+' · '+outcome+
-    ' · '+job.passes+(job.passes===1?' pass':' passes')+
+  const outcome=job.output && !job.kept
+    ? job.message.replace('Export ready',job.exportKind || 'No new repairs')
+    : job.message==='No safer improvement'?'Kept current repair':job.message;
+  const multiple=job.ranges?.length>1;
+  const scope=multiple ? job.ranges.length+' ranges' : 'F '+pad(job.start,4)+'–'+pad(job.end,4);
+  for(const mark of marks)mark.link.disabled=job.running;
+  $('progress').textContent=scope+' · '+outcome+
+    ' · '+job.passes+(job.running && job.persistent===false?' of 4 passes used':job.passes===1?' pass':' passes')+
     ' · '+job.kept+(job.kept===1?' pose adjustment':' pose adjustments');
+  if(job.baseTrial)$('progress').textContent+=' · Started from Pass '+job.baseTrial.turn;
   $('flags').replaceChildren();
   if(job.mode!=='local'){
     $('progress').textContent+=' · Section '+job.section+' of '+job.sections;
@@ -583,55 +686,68 @@ function showRun(job){
         link.rel='noopener';
       }
     }
-    if(job.output && !job.running)downloads(job.output,job.smooth);
   }
-  for(const btn of all('#another,#persistent,#markIn,#markOut,#export,.decision button'))btn.disabled=job.running;
+  for(const btn of all('#another,#persistent,#markIn,#markOut,.decision button'))btn.disabled=job.running;
   if(job.running)$('mode').disabled=true;
 }
 function reviewOptions(){
   const visual=$('reviewer').value!=='local';
   $('automatic').querySelector('.destination').hidden=!visual;
   const sequence=$('reviewer').value==='sequence';
-  $('limit').options[0].hidden=!sequence;
-  if(!sequence && $('limit').value==='8')$('limit').value='2';
-  $('poseHelp').hidden=sequence;
+  const gaze=$('reviewer').value==='gaze';
+  $('gazeHelp').hidden=!gaze;
+  for(const opt of $('limit').options)opt.hidden=opt.value==='8' && !sequence && !gaze;
+  if(!sequence && !gaze && $('limit').value==='8')$('limit').value='2';
+  $('poseHelp').hidden=sequence || gaze;
   $('sequenceHelp').hidden=!sequence;
   $('limitLabel').hidden=$('visionOptions').hidden=!visual;
   $('localHelp').hidden=visual;
   $('startRun').textContent=visual?'Start Astra review':'Start local review';
-  const size=Math.min(sequence?(smooth?64:128):24,Math.floor(140000000/(project.width*project.height))-4);
+  const size=Math.min(sequence?(smooth?64:128):gaze?48:24,Math.floor(140000000/(project.width*project.height))-4);
   const length=Number($('autoLast').value)-Number($('autoFirst').value)+1;
   const sections=sequence?Math.ceil((length-2)/(size-2)):Math.ceil(length/size);
   const total=sections*Number($('limit').value);
   $('estimate').textContent=sections>0?sections+' section'+(sections===1?'':'s')+' · Up to '+total+
     ' passes and '+total+' redraws, plus close-ups and verification.':'';
-  if(sequence)$('estimate').textContent=sections>0?sections+' section'+(sections===1?'':'s')+' · Up to '+total+' motion passes and '+sections+' possible redraws, plus video checks.':'';
-  $('autoError').textContent=sequence && (length<4 || size<4)?'Choose at least four frames at a supported resolution.':
+  if(sequence)$('estimate').textContent=sections>0?sections+' section'+(sections===1?'':'s')+' · Up to '+total+' motion passes and '+sections+' possible redraw'+(sections===1?'':'s')+', plus video checks.':'';
+  if(gaze)$('estimate').textContent=sections>0?'Up to '+total+' comparisons. Each checks individual frames and source-rate video in close-up and in the full shot.':'';
+  $('autoError').textContent=gaze && (smooth || project.count<2 || size<2)?'Use the original frame rate with a clip of at least two frames.':
+    sequence && (length<4 || size<4)?'Choose at least four frames at a supported resolution.':
     (!visual || smooth) && !project.canRender?'Install the local RIFE model for this mode.':
     visual && size<1?'Resolution exceeds the motion review limit.':
     sections<=0?'Choose a valid range.':'';
   $('startRun').disabled=!!$('autoError').textContent;
 }
-async function watchRun(){
+async function watchRun(version=watchVersion){
+  if(version!==watchVersion)return;
   try{
     const job=await api('progress');
+    if(version!==watchVersion)return;
     if(!job.job)throw Error('Review session ended. Reload the page.');
+    if(job.job!==activeJob?.job){follow(job);return}
     showRun(job);
-    if(job.running){setTimeout(watchRun,750);return}
+    if(job.running){setTimeout(()=>watchRun(version),job.mode==='gaze'?250:750);return}
     const old=project.revision;
-    project=await api('state');
+    const next=await api('state');
+    if(version!==watchVersion)return;
+    if(next.session?.job && next.session.job!==job.job){follow(next.session);return}
+    project=next;
     saving=false;
     const focus=job.kept && project.focus || Math.floor((job.start+job.end)/2);
     selected=editsAt(focus) || project.edits[0];
     images.clear();
     render();
     modes();
-    playback(project.smooth && (smooth || old!==project.revision),old!==project.revision?focus:current);
-    setRange(job.start,job.end);
-    if(job.output && job.revision===project.revision)downloads(job.output,job.smooth);
+    if(trialOwner!==job.job || old!==project.revision)
+      playback(project.smooth && (smooth || old!==project.revision),old!==project.revision?focus:current);
+    const target=currentSelection().trial || job;
+    setRange(target.start,target.end,false);
+    setupTrials();
+    setRange(range.start,range.end);
   }catch(err){
+    if(version!==watchVersion)return;
     $('progress').textContent='Reconnecting to the local review… '+err.message;
-    setTimeout(watchRun,2500);
+    setTimeout(()=>watchRun(version),2500);
   }
 }
 function automatic(){
@@ -650,15 +766,32 @@ async function startReview(event){
   saving=true;
   try{
     const job=await api('persistent',{start:Number($('autoFirst').value),end:Number($('autoLast').value),smooth,
-      mode:$('reviewer').value,limit:Number($('limit').value),focus:$('reviewer').value!=='local'?$('focus').value:''});
+      mode:$('reviewer').value,limit:$('reviewer').value==='local'?8:Number($('limit').value),focus:$('reviewer').value!=='local'?$('focus').value:''});
     follow(job);
   }catch(err){saving=false;$('autoError').textContent=err.message}
 }
 async function init(){
+  tabHeaders['X-Studio-Tab']=crypto.randomUUID();
+  window.addEventListener('pageshow',event=>{if(event.persisted)location.reload()});
+  window.addEventListener('pagehide',()=>{
+    fetch('leave',{method:'POST',headers:tabHeaders,keepalive:true}).catch(()=>{});
+  });
   project=await api('state');
+  $('newRepair').href=project.home;
   const {width,height,fps,count,name,edits}=project;
   document.title=name+' · Animation Fix Studio';
   $('file').textContent=name;
+  if(project.request){
+    $('focus').value=project.request.focus;
+    const refs=project.request.references;
+    if(refs.length)all('.references').forEach(el=>{
+      el.textContent='Also sends reference previews from '+refs.join(', ')+'. ';
+    });
+    if(count<4){
+      $('reviewer').value='astra';
+      $('limit').value='2';
+    }
+  }
   $('seek').max=count;
   const ticks=window.innerWidth<600?4:8;
   for(let i=0;i<=ticks;i++){
@@ -671,11 +804,14 @@ async function init(){
     c.width=Math.min(width,1440);
     c.height=Math.round(c.width*height/width);
     c.parentNode.style.maxWidth= Math.min(100,56*width/height)+'vh';
-    c.onclick=toggle;
+    bindPan(c);
   });
   selected=edits.find(e=>e.status==='pending') || editsAt(project.focus) || edits[0];
+  setupMarks(project.session);
   bindRange();
   if(project.selection)setRange(project.selection.start,project.selection.end,false);
+  else if(marks.length && (!project.session?.job || (project.session.ranges?.length>1 && !project.session.running)))
+    setRange(marks[0].start,marks[0].end,false);
   else if(project.session?.job)setRange(project.session.start,project.session.end,false);
   else useEdit(selected,false);
   all('.destination').forEach(el=>el.textContent=project.chatLinked?
@@ -692,11 +828,12 @@ async function init(){
     $('toggle').setAttribute('aria-label','Play');
     if(!video.seeking)draw(current);
   };
-  video.onended=()=>{if(loop){seek(startLoop());toggle()}};
+  video.onended=()=>{if(loop){seek(loopStart);toggle()}};
   modes();
-  playback(project.smooth && project.selection?.smooth!==false,selected && inEdit(selected,project.focus)?project.focus:selected?mid(selected):1);
+  const focus=selected && inEdit(selected,project.focus)?project.focus:selected?mid(selected):1;
+  playback(project.smooth && project.selection?.smooth!==false,marks.length?range.start:focus);
   $('mode').onchange=async()=>{
-    if($('mode').value!=='render'){playback($('mode').value==='smooth',current);setRange(range.start,range.end);return}
+    if($('mode').value!=='render'){playback($('mode').value==='smooth',current);setupTrials();setRange(range.start,range.end);return}
     video.pause();
     saving=true;
     $('mode').disabled=true;
@@ -709,7 +846,6 @@ async function init(){
     }catch(err){message(err.message);modes()}
     finally{saving=false}
   };
-  if(!project.session?.running)setRange(range.start,range.end);
   setTimeout(listen,2000);
   $('another').onclick=anotherPass;
   $('persistent').onclick=automatic;
@@ -717,18 +853,24 @@ async function init(){
   $('whole').onclick=()=>{$('autoFirst').value=1;$('autoLast').value=project.count;reviewOptions()};
   for(const id of ['reviewer','limit','autoFirst','autoLast'])$(id).oninput=reviewOptions;
   $('reviewer').oninput=()=>{
-    $('limit').value=$('reviewer').value==='sequence'?'8':'2';
+    $('limit').value=['sequence','gaze'].includes($('reviewer').value)?'8':'2';
     reviewOptions();
   };
   $('autoForm').onsubmit=startReview;
   $('stopRun').onclick=async()=>{
-    try{showRun(await api('stop',{job:activeJob.job}))}
+    const version=watchVersion;
+    try{
+      const stopped=await api('stop',{job:activeJob.job});
+      if(version===watchVersion && activeJob.running && stopped.job===activeJob.job)showRun(stopped);
+    }
     catch(err){message(err.message)}
   };
   if(project.session?.job && (project.session.running || project.session.revision===project.revision)){
     showRun(project.session);
+    if(!project.session.running)setupTrials();
     if(project.session.running){saving=true;watchRun()}
-  }
+  }else setupTrials();
+  if(!project.selection)shareSelection();
   $('pass').oncancel=e=>{if(saving)e.preventDefault()};
   $('cancel').onclick=()=>$('pass').close();
   $('here').onclick=()=>{$('first').value=$('last').value=Math.floor(current);scope()};
@@ -743,14 +885,12 @@ async function init(){
   $('repeat').onclick=()=>{
     loop=!loop;
     $('repeat').setAttribute('aria-pressed',loop);
-    if(loop){seek(startLoop());toggle()}
+    if(loop){seek(loopStart);toggle()}
   };
   $('crop').onclick=()=>{
-    zoom=!zoom;
-    $('crop').setAttribute('aria-pressed',zoom);
-    if(!inEdit(selected,current))select(selected);
-    else draw(current);
+    setZoom(zoom===1?(selected?'auto':2):1);
   };
+  $('zoomLevel').onchange=event=>setZoom(event.target.value);
   $('seek').oninput=event=>seek(Number(event.target.value));
   $('timeline').onpointerdown=event=>{
     if(event.target.closest('button,input'))return;
@@ -767,22 +907,6 @@ async function init(){
       seek(current+(event.key==='ArrowLeft'?-step():step()));
     }
   };
-  $('export').onclick=async()=>{
-    if(saving)return;
-    saving=true;
-    video.pause();
-    $('export').disabled=true;
-    message('Rendering the applied repairs…');
-    try{
-      const {file}=await api('export',{smooth});
-      if(!smooth && !paired){
-        project=await api('state');
-        if(project.paired)playback(false,current);
-      }
-      downloads(file,smooth);
-      if(project.edits.some(e=>e.status==='pending'))node($('result'),'span','','Pending edits stayed original.');
-    }catch(err){ message(err.message) }
-    finally{saving=false;$('export').disabled=false}
-  };
+  $('export').onclick=exportCurrent;
 }
 init().catch(err=>message(err.message));

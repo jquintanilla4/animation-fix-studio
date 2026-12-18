@@ -54,9 +54,51 @@ def encode(p,m,path,images,count,compare=False,audio=False):
     print(path)
 
 
+def normalize_ranges(ranges, count):
+    check(isinstance(ranges,list) and len(ranges)<=64,'Choose up to 64 ranges.')
+    for pair in ranges:
+        check(isinstance(pair,list) and len(pair)==2 and all(type(n) is int for n in pair)
+              and 1<=pair[0]<=pair[1]<=count,'Invalid source range.')
+    merged=[]
+    for first,last in sorted(ranges):
+        if merged and first<=merged[-1][1]:
+            merged[-1][1]=max(last,merged[-1][1])
+        else:
+            merged.append([first,last])
+    return merged
+
+
+def review_sections(ranges):
+    spans=[]
+    for first,last in ranges:
+        while last-first>=24:
+            spans.append([first,first+23])
+            first=min(first+22,last-3)
+        spans.append([first,last])
+    return spans
+
+
+def snapshot(m):
+    latest=next(reversed(m.get('feedback',[])),{})
+    active=[e['id'] for e in m['edits'] if e['status']=='accepted']
+    undo=next((e.get('group',e['id']) for e in reversed(m['edits']) if e['status']=='accepted'),None)
+    return dict(last_edit=undo,revision=m['revision'],count=m['count'],fps=float(Fraction(m['rate'])),
+                ranges=latest.get('ranges',[]),status=latest.get('status','ready'),
+                applied_frames=len(active),changed_frames=len(set(latest.get('changes',active)).intersection(active)),
+                flags=len(latest.get('flags',m['flags'])))
+
+
+def check_scope(m,first,last):
+    for request in reversed(m.get('feedback',[])):
+        if request['status']=='reviewing':
+            ranges=request.get('ranges',[[request['first'],request['last']]])
+            check(any(a<=first<=last<=b for a,b in ranges),'Outside the current repair ranges.')
+            break
+
+
 def run(a):
     global cv2, np
-    if a.action in ('start', 'window', 'refs', 'try', 'sequence', 'stride', 'bridge', 'pace', 'drive', 'halo', 'refine', 'finish', 'screen'):
+    if a.action in ('start', 'window', 'refs', 'try', 'gaze', 'sequence', 'stride', 'bridge', 'pace', 'drive', 'halo', 'refine', 'finish', 'screen'):
         from media_runtime import ensure_media
         ensure_media()
         import cv2
@@ -75,18 +117,21 @@ def run(a):
         m.update(edits=[],flags=[],sections=[[i,min(i+23,m['count'])] for i in range(1,m['count']+1,24)])
     else:
         m=json.loads(log.read_text())
-    if a.action=='feedback':
+    if a.action=='state':
+        print(json.dumps(snapshot(m)))
+        return
+    if a.action in ('feedback','request'):
         check(m.get('revision')==a.revision,'This comparison is out of date. Open the current version.')
         check(not any(e['status']=='pending' for e in m['edits']),'Resolve the current proposal first.')
-        check(1<=a.first<=a.last<=m['count'] and 0<len(a.note.strip())<=400,'Invalid feedback.')
-        spans=[]
-        first=a.first
-        while a.last-first>=24:
-            spans.append([first,first+23])
-            first=min(first+22,a.last-3)
-        spans.append([first,a.last])
-        request=dict(first=a.first,last=a.last,note=a.note.strip(),revision=a.revision,
-                     sections=spans,status='reviewing',acceptedBefore=[e['id'] for e in m['edits'] if e['status']=='accepted'],
+        check(not any(r['status']=='reviewing' for r in m.get('feedback',[])),
+              'A repair is in progress. Finish the active review before starting another.')
+        check(0<len(a.note.strip())<=400,'Invalid feedback.')
+        marks=normalize_ranges(a.ranges if a.action=='request' else [[a.first,a.last]],m['count'])
+        ranges=marks or [[1,m['count']]]
+        request=dict(first=ranges[0][0],last=ranges[-1][1],ranges=ranges,automatic=not marks,
+                     note=a.note.strip(),revision=a.revision,
+                     sections=review_sections(ranges),status='reviewing',
+                     acceptedBefore=[e['id'] for e in m['edits'] if e['status']=='accepted'],
                      flagsBefore=len(m['flags']))
         m.setdefault('feedback',[]).append(request)
         print(json.dumps(request))
@@ -96,6 +141,30 @@ def run(a):
         encode(p,m,p/'motion.mp4',(f for _,_,f in read(p,m,lo,hi)),hi-lo+1)
         print('First source frame',lo,'through',hi)
         return
+    if a.action=='gaze':
+        from threading import Event
+        from iris import track,shift
+        check_scope(m,a.first,a.last)
+        check(not any(e['status']=='pending' for e in m['edits']),'Finish candidate review first.')
+        check(1<=a.first<a.last<=m['count'] and a.last-a.first<48,'Choose 2–48 frames.')
+        lo,hi=max(1,a.first-4),min(m['count'],a.last+4)
+        check((hi-lo+1)*m['width']*m['height']<140_000_000,'Choose a shorter window.')
+        seq={k:f for k,_,f in read(p,m,lo,hi)}
+        poses=track(seq,a.first,a.last,a.spans,Event())
+        check(all(abs(v[-1])*a.strength<=.30*(v[1]-v[0]) for v in poses.values()),
+              'Shift too large for the visible eye.')
+        patches={n:shift(seq[n],pose,a.strength) for n,pose in poses.items()}
+        check(all(np.any(frame!=seq[n]) for n,(frame,_) in patches.items()),'No visible change.')
+        group=uuid4().hex[:12]
+        m.setdefault('gazeChecks',{})[group]=dict(target=a.target,spans=a.spans,strength=a.strength)
+        for n,(frame,box) in patches.items():
+            eid=uuid4().hex[:12]
+            check(cv2.imwrite(str(p/(eid+'.png')),frame),'Candidate write failed.')
+            m['edits'].append(dict(frame=n,id=eid,group=group,issue='Align '+a.target+' iris',
+                                   status='pending',box=box,clipFirst=lo))
+        pairs=(np.hstack([f,patches[k][0] if k in patches else f]) for k,f in seq.items())
+        encode(p,m,p/'check.mp4',pairs,hi-lo+1,compare=True)
+        print('Review group',group,'from frame',lo)
     if a.action in ('sequence','pace','stride','bridge','drive','halo','refine'):
         import recovery,tempo,halo,refinement,coat
         from trajectory import candidate
@@ -109,6 +178,7 @@ def run(a):
             a.box=info['box']
         else:
             check(not pending,'Finish candidate review first.')
+        check_scope(m,a.first,a.last)
         size=128 if a.action in ('stride','drive','halo','refine') else 64 if a.action=='pace' else 24
         check(1<=a.first<a.last<=m['count'] and 3<=a.last-a.first<size,f'Choose 4–{size} frames.')
         lo,hi=max(1,a.first-8),min(m['count'],a.last+8)
@@ -295,6 +365,7 @@ def run(a):
             for i,im in seq.items():check(cv2.imwrite(str(p/f'F{i}.png'),im),'Reference write failed.')
             return
         check(not any(e['status']=='pending' for e in m['edits']),'Resolve previous candidate first.')
+        check_scope(m,n,n)
         x,y,w,h=a.box
         check(0<=x<x+w<=m['width'] and 0<=y<y+h<=m['height'],'Invalid box.')
         replacement=cv2.imread(str(a.image))
@@ -318,9 +389,12 @@ def run(a):
         encode(p,m,p/'check.mp4',pairs,hi-lo+1,compare=True)
         m['edits'].append(dict(frame=n,id=eid,issue=a.note,status='pending',box=a.box,clipFirst=lo))
     if a.action in ('accept','reject','undo'):
+        if a.action=='undo' and getattr(a,'revision',None):
+            check(m['revision']==a.revision,'This comparison is out of date. Open the current version.')
         edits=[e for e in m['edits'] if e.get('group',e['id'])==a.id]
         check(edits,'Unknown edit or group.')
         for edit in edits:
+            check_scope(m,edit['frame'],edit['frame'])
             if a.action=='undo':
                 check(not any(e['status']=='pending' for e in m['edits']),'Finish candidate review first.')
                 check(edit['status']=='accepted','Only current edits can be undone.')
@@ -348,12 +422,14 @@ def run(a):
                     and e['id'] not in request['acceptedBefore']],flags=m['flags'][request['flagsBefore']:])
     if a.action!='finish' or 'revision' not in m:
         m['revision']=uuid4().hex
-    log.write_text(json.dumps(m,indent=2))
+    tmp=log.with_suffix('.tmp')
+    tmp.write_text(json.dumps(m,indent=2))
+    tmp.replace(log)
     if a.action in ('start', 'finish'):
         from project_history import CHAT, retain
         retain(p, CHAT, register=a.action == 'start')
-    if a.action=='finish':
-        print(json.dumps(dict(revision=m['revision'],count=m['count'],fps=float(Fraction(m['rate'])))))
+    if a.action in ('start','finish'):
+        print(json.dumps(snapshot(m)))
     print(log)
 
 
@@ -363,6 +439,17 @@ if __name__=='__main__':
     actions=cli.add_subparsers(dest='action',required=True)
     actions.add_parser('start').add_argument('source',type=Path)
     actions.add_parser('finish')
+    actions.add_parser('state',help='Read the active revision and review scope without changing it.')
+    request=actions.add_parser('request',help='Begin a chat or UI repair on the current revision.')
+    request.add_argument('revision')
+    request.add_argument('ranges',type=json.loads,help='JSON [[first,last], ...] or [] for automatic scope.')
+    request.add_argument('note')
+    gaze=actions.add_parser('gaze',help='Propose a tracked horizontal iris correction.')
+    gaze.add_argument('first',type=int)
+    gaze.add_argument('last',type=int)
+    gaze.add_argument('target',choices=['screen-left','screen-right'])
+    gaze.add_argument('spans',type=json.loads,help='JSON lists of visible eye landmarks, split at blinks.')
+    gaze.add_argument('--strength',type=float,choices=[.72,1.,1.2],default=1.)
     actions.add_parser('screen', help='Check timing and motion in the current comparison.')
     feedback=actions.add_parser('feedback')
     feedback.add_argument('revision')
@@ -416,6 +503,7 @@ if __name__=='__main__':
         cmd=actions.add_parser(name)
         if name in ('refs','try','flag'):cmd.add_argument('frame',type=int)
         else:cmd.add_argument('id')
+        if name=='undo':cmd.add_argument('--revision')
         if name=='try':
             cmd.add_argument('image',type=Path)
             cmd.add_argument('box',type=int,nargs=4)
@@ -423,4 +511,14 @@ if __name__=='__main__':
     from project_history import in_use
     args = cli.parse_args()
     with in_use(args.project):
-        run(args)
+        if args.action=='start':
+            run(args)
+        else:
+            # Serialize chat and component requests before checking their revisions.
+            import fcntl,os
+            directory=os.open(args.project,os.O_RDONLY)
+            try:
+                fcntl.flock(directory,fcntl.LOCK_EX)
+                run(args)
+            finally:
+                os.close(directory)

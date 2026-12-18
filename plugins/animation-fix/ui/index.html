@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Animation Fix Studio</title>
 <link rel="stylesheet" href="studio.css">
+<script src="selection.js" defer></script>
 <script src="studio.js" defer></script>
 </head>
 <body>
@@ -26,21 +27,14 @@
 <svg class="logo" viewBox="0 0 32 32"><path d="M12 4H6q-2 0-2 2v6m16-8h6q2 0 2 2v6M4 20v6q0 2 2 2h6m16-8v6q0 2-2 2h-6"/><path d="M16 6q1 9 10 10-9 1-10 10-1-9-10-10 9-1 10-10" fill="currentColor" stroke="none"/></svg>
 <strong>Animation Fix Studio</strong>
 <span id="file"></span>
-<button id="export" class="solid"><svg><use href="#download"/></svg>Export MP4</button>
+<a id="newRepair" href="new" aria-label="New repair" title="New repair"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg><span>New repair</span></a>
+<button id="export" class="solid" disabled><svg><use href="#download"/></svg>Export MP4</button>
 </header>
-<aside hidden id="result" role="status"></aside>
-<section class="toolbar">
-<h1>Original vs. repaired</h1>
-<div class="tools">
-<button id="back" title="Previous frame (←)" aria-label="Previous frame"><svg><use href="#prev"/></svg></button>
-<button id="toggle" title="Play or pause (Space)" aria-label="Play"><svg><use href="#play"/></svg></button>
-<button id="forward" title="Next frame (→)" aria-label="Next frame"><svg><use href="#next"/></svg></button>
-<select id="speed" title="Playback speed" aria-label="Playback speed">
-<option value=".125">⅛×</option><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option></select>
-<button id="muteBtn" title="Sound" aria-label="Toggle sound"><svg><use href="#mute"/></svg></button>
-<button id="repeat" title="Loop selected range with surrounding frames" aria-label="Loop selected range" aria-pressed="false"><svg><use href="#loop"/></svg></button>
-<button id="crop" title="Zoom to selected fix" aria-label="Zoom to selected fix" aria-pressed="false"><svg><use href="#zoom"/></svg></button>
-<time id="time">00:00.000</time>
+<section class="compareHead">
+<time id="time" aria-label="Playhead time">00:00.000</time>
+<div class="trialPicker">
+<select id="trial" aria-label="Right pane" hidden></select>
+<label id="followLabel" hidden><input id="followLatest" type="checkbox" checked> Follow latest pass</label>
 </div>
 </section>
 <video hidden id="source" playsinline muted preload="auto"></video>
@@ -54,26 +48,59 @@
 <div class="stage"><canvas></canvas><i hidden></i></div>
 </article>
 </section>
+<section class="toolbar" aria-label="Playback and frame range">
+<div class="rangeTools" role="group" aria-label="Frame range">
+<span id="selection"></span>
+<button id="markIn" title="Start at playhead (I)">Set in</button>
+<button id="markOut" title="End at playhead (O)">Set out</button>
+</div>
+<div class="tools transport" role="group" aria-label="Playback">
+<button id="back" title="Previous frame (←)" aria-label="Previous frame"><svg><use href="#prev"/></svg></button>
+<button id="toggle" title="Play or pause (Space)" aria-label="Play"><svg><use href="#play"/></svg></button>
+<button id="forward" title="Next frame (→)" aria-label="Next frame"><svg><use href="#next"/></svg></button>
+<span class="toolSelect"><select id="speed" title="Playback speed" aria-label="Playback speed">
+<option value=".125">⅛×</option><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option></select>
+</span>
+<button id="repeat" title="Loop selected range with surrounding frames" aria-label="Loop selected range" aria-pressed="false"><svg><use href="#loop"/></svg></button>
+<button id="muteBtn" title="Sound" aria-label="Toggle sound"><svg><use href="#mute"/></svg></button>
+</div>
+<div class="tools viewTools">
+<div class="zoomTools" role="group" aria-label="Comparison zoom">
+<button id="crop" title="Zoom in or fit both views" aria-label="Toggle zoom" aria-pressed="false"><svg><use href="#zoom"/></svg></button>
+<span class="toolSelect"><select id="zoomLevel" title="Zoom level · Drag either image to pan" aria-label="Zoom level">
+<option value="1">Fit</option><option value="1.5">1.5×</option><option value="2">2×</option>
+<option value="3">3×</option><option value="4">4×</option><option value="6">6×</option>
+<option value="8">8×</option><option value="12">12×</option><option id="freeZoom" hidden></option>
+<option value="auto" hidden>Follow fix</option>
+</select></span>
+</div>
+</div>
+</section>
 <div class="rail">
 <div class="label">Edit timeline</div><div id="timeline">
 <div id="ruler"></div><div id="tracks"></div><div id="head"></div>
 <input aria-label="Seek to frame" id="seek" type="range" min="1" value="1">
 </div>
 <div id="labels"></div>
-<div class="label rangeLabel">Fix range</div>
+<div class="label rangeLabel" id="rangeLabel">Fix range</div>
 <div id="rangeTrack" title="Drag to select a range or adjust either edge">
+<div id="rangeMarks" aria-hidden="true"></div>
 <div id="rangeBand"><i data-edge="start"></i><i data-edge="end"></i></div></div>
-<div class="rangeTools">
-<button id="markIn" title="Start at playhead (I)">Set in</button><button id="markOut" title="End at playhead (O)">Set out</button>
-<span id="selection"></span>
+<div class="rangeFooter">
+<div id="reviewRanges" role="group" aria-label="Select a repair range"></div>
+<div class="repairActions">
+<button id="persistent"><svg><use href="#loop"/></svg>Persistent mode</button>
 <button id="another" class="solid">Give feedback</button>
+</div>
 </div>
 </div>
 <section class="ledger">
 <div class="row"><h2>Repair log</h2><span id="summary"></span>
-
-<button id="persistent"><svg><use href="#loop"/></svg>Persistent mode</button></div>
+<a id="editLog" hidden download>Edit log</a></div>
+<p id="trialNotice" role="status" hidden></p>
 <aside hidden id="runPanel"><div><span id="progress" role="status"></span><div id="delivery"></div><div id="finding"></div>
+<div id="checkCaption" hidden></div>
+<div id="gazeChecks" role="status" aria-label="Gaze checks" hidden></div>
 <div id="decisionLog" hidden>
 <div id="reviewOutcome"></div>
 <div id="evidence"></div>
@@ -81,12 +108,13 @@
 <button id="stopRun">Stop</button></aside>
 <div id="edits"></div>
 </section>
+<aside hidden id="result" role="status"></aside>
 <dialog id="automatic" aria-labelledby="autoTitle">
 <form id="autoForm">
 <h2 id="autoTitle">Persistent mode</h2>
 <div class="range">
-<label>Reviewer<select id="reviewer"><option value="sequence">Astra · Whole sequence</option><option value="astra">Astra + GPT Image · Single pose</option><option value="local">Local timing only</option></select></label>
-<label id="limitLabel">Passes per section<select id="limit"><option value="8" selected>Until smooth</option><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+<label>Reviewer<select id="reviewer"><option value="sequence">Astra · Whole sequence</option><option value="gaze">Astra · Track gaze</option><option value="astra">Astra + GPT Image · Single pose</option><option value="local">Local timing only</option></select></label>
+<label id="limitLabel">Passes per section<select id="limit"><option value="8" selected>Until smooth (up to 8)</option><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
 </div>
 <div class="range">
 <label>Start frame<input id="autoFirst" type="number" min="1" required></label>
@@ -95,10 +123,11 @@
 </div>
 <section id="visionOptions">
 <label>What should Astra check?<textarea rows="2" maxlength="400" id="focus" placeholder="Track the feet through the turn and check for a repeated step."></textarea></label>
+<p id="gazeHelp" hidden>Describe who the character should look at. Studio can redirect both eyes together and round oval irises. To fix just one eye, say which eye to keep fixed using screen left or screen right. Studio retries only flagged frames, up to eight passes. Each correction needs approval in close-up and in the full shot, frame by frame and in motion.</p>
 <p id="poseHelp">Astra reviews a timed video and compares each fix in motion. It exports accepted changes automatically and flags uncertain sections for you.</p>
 <p id="sequenceHelp">Leave the note blank for automatic review. Astra checks movement against the original, eases timing changes and can replace a repeated stride with a clean step from the beginning or end to keep the original pace. If local repairs fail, it can use GPT Image once per section. Each change needs a clear improvement in motion. Until smooth allows up to eight passes per section.</p>
 <p id="estimate"></p>
-<p id="usage">Sends silent clips with nearby frames, detail crops and your note to OpenAI via Codex. ChatGPT usage limits apply. No fal charges.</p>
+<p id="usage">Sends silent clips with nearby frames, detail crops and your note to OpenAI via Codex. <span class="references"></span>ChatGPT usage limits apply. No fal charges.</p>
 </section>
 <p id="localHelp" hidden>Checks timing locally while the server runs. Stops when timing settles, no safer change is found or after eight passes per section.</p>
 <p class="destination"></p>
@@ -110,6 +139,7 @@
 <dialog id="pass" aria-labelledby="requestTitle">
 <form id="feedback">
 <h2 id="requestTitle">Fix selected range</h2>
+<p id="trialFeedback"></p>
 <div class="range">
 <label>From frame<input type="number" min="1" required id="first"></label>
 <label>Through frame<input type="number" min="1" required id="last"></label>
@@ -118,7 +148,7 @@
 <label>What still looks wrong?
 <textarea id="note" maxlength="400" rows="3" placeholder="The rear foot jumps forward during the turn."></textarea></label>
 <p id="scope"></p>
-<p>Persistent mode sends your note and silent video with nearby frames to OpenAI via Codex. It can use GPT Image when local repairs fail. It applies confident fixes and flags uncertain ones. ChatGPT usage limits apply.</p>
+<p>For a longer review, choose Persistent mode from the player. Studio sends your note and silent video with nearby frames to OpenAI via Codex. <span class="references"></span>It can use GPT Image when local repairs fail. It applies confident fixes and flags uncertain ones. ChatGPT usage limits apply.</p>
 <p class="destination"></p>
 <div class="actions"><button type="button" id="cancel">Cancel</button><button class="solid" id="saveRequest">Fix this range</button></div>
 <section id="local">
