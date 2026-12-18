@@ -1,13 +1,16 @@
 """Build separate directory drafts and a local marketplace artifact."""
 import json
 import argparse
+import os
 from urllib.parse import urlsplit
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
 
 def bundle(name, files, base=Path('.'), remote=None):
-    with ZipFile(name,'w',compression=ZIP_DEFLATED) as out:
+    output = Path('releases') / name
+    output.parent.mkdir(exist_ok=True)
+    with ZipFile(output,'w',compression=ZIP_DEFLATED) as out:
         out.write('LICENSE', 'LICENSE')
         for path in sorted(files):
             if path.is_symlink():
@@ -18,12 +21,13 @@ def bundle(name, files, base=Path('.'), remote=None):
                 '$schema':'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
                 'mcpServers':{'animation-review':{'type':'streamable-http','url':remote,
                               'extensions':{'com.openai':{'auth':{'type':'none'}}}}}},indent=2))
-    with ZipFile(name) as archive:
+    with ZipFile(output) as archive:
         assert archive.testzip() is None
-        print(name,len(archive.namelist()),'files')
+        print(output,len(archive.namelist()),'files')
 
 
 if __name__=='__main__':
+    os.chdir(Path(__file__).resolve().parent)
     parser=argparse.ArgumentParser()
     parser.add_argument('--review-url',help='HTTPS endpoint for the deployed stateless ChatGPT review card')
     parser.add_argument('--chat-only',action='store_true',help='Build only the ChatGPT plugin archive')
