@@ -238,7 +238,11 @@ footer span {gap:5px}
 footer svg {width:15px;height:15px}
 p {margin:12px 0 0;font-size:14px;color:var(--secondary);overflow-wrap:anywhere}
 #status,#stop {color:var(--amber)}
-#request:has(#processing:not([hidden])) :is(#refs,footer,.transport button) {display:none}
+#request {--log-height:180px}
+#request:has(#processing:not([hidden])) :is(#refs,footer,.transport button,#scrubber,#ranges) {display:none}
+#request:has(#processing:not([hidden])) #player {
+  max-height:clamp(130px,100dvh - 300px - var(--log-height),55vh);
+}
 #processing {background:var(--panel);border-radius:12px;padding-block:15px 12px}
 #processing .line {gap:12px;min-height:40px;margin-top:14px;overflow-wrap:anywhere}
 #steps {
@@ -277,10 +281,38 @@ p {margin:12px 0 0;font-size:14px;color:var(--secondary);overflow-wrap:anywhere}
     animation:none;width:100%;background:repeating-linear-gradient(110deg,currentColor 0 6px,transparent 6px 10px);
   }
 }
-#stage {font-size:15px;letter-spacing:-.2px}
-#detail {margin:4px 0 0;font-size:13px}
-#stop {border:1px solid #394b61;min-height:34px}
+#activityTitle {display:inline;margin:0;font-size:15px;letter-spacing:-.2px}
+#elapsed,#activity time {font-size:12px;font-variant-numeric:tabular-nums;color:var(--secondary)}
+#elapsed {margin-left:5px}
+#detail {display:inline;margin-left:12px;font-size:13px}
+#detail:empty {display:none}
+#stop {flex:none;border:1px solid #394b61;min-height:34px}
+#activity {
+  margin-top:6px;max-height:var(--log-height);overflow-y:auto;
+  scrollbar-color:#40536c transparent;scrollbar-width:thin;
+  font-size:14px;line-height:20px;
+}
+#activity div {
+  display:grid;grid-template-columns:62px 18px 1fr;
+  padding:5px 10px 5px 0;color:#c8d6e9;overflow-wrap:anywhere;
+}
+#activity div::before {
+  content:"";grid-column:2;grid-row:1;margin-top:7px;
+  width:6px;height:6px;border-radius:50%;background:var(--accent);
+}
+#activity time {grid-column:1;grid-row:1}
+#activity div:last-child {color:var(--ink);font-weight:600}
+#activity div:last-child::before {background:var(--amber);box-shadow:0 0 0 4px #ffbf671a}
+#activity div:last-child time {font-weight:400;color:var(--amber)}
+@media(max-height:740px) {
+  #request {--log-height:150px}
+}
 @media(max-width:580px) {
+  #request:has(#processing:not([hidden])) #player {
+    max-height:clamp(110px,100dvh - 345px - var(--log-height),55vh);
+  }
+  #detail {display:block;margin:3px 0 0}
+  #activity div {grid-template-columns:58px 15px 1fr;padding-right:4px}
   #steps {gap:10px}
   #steps :is(span,output) {order:1;width:100%;font-size:11px;margin:0}
   #steps li {align-content:start}

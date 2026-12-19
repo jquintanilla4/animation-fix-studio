@@ -1,5 +1,6 @@
 """Subscription-backed visual review using the installed Codex CLI."""
 import motion
+import shot_tool
 from contextlib import contextmanager
 from contextvars import ContextVar
 import json
@@ -15,7 +16,7 @@ import numpy as np
 
 from studio import require, frames, write_image
 from intake import marked_ranges
-from passes import ROUND_LIMIT
+from passes import DETAIL_FRAMES, ROUND_LIMIT
 from smooth import smooth_path, model_path
 
 MODEL_ID='gpt-6.3-astra'
@@ -38,7 +39,7 @@ def reference_material(p,m):
         _references.reset(token)
 
 
-REVIEW={'action':['redraw','timing','clean','uncertain'],'frame':'number','issue':'string',
+REVIEW={'action':['custom','redraw','timing','clean','uncertain'],'frame':'number','issue':'string',
         'correction':'string','box': 'array','confidence':['high','medium','low']}
 VERIFY={'failure':['none','isolated-flicker','overshoot','appearance','spill','other'],
         'decision':['accept','reject','uncertain'],'reason':'string','confidence':['high','medium','low'],
@@ -152,7 +153,8 @@ eyes together or rounding oval irises. Allow up to {maximum} passes for gaze unl
 Combine overlapping notes on the same iris into one gaze interval. Respect subranges for
 individual corrections within it.
 Choose detail for a drawing, shape, outline, missing feature, design mismatch
-or individual pose, even on a moving character. Choose motion for cadence, jitter or action
+or individual pose, even on a moving character. A request for another round or to preserve
+an outline does not by itself request a drawing change. Choose motion for cadence, jitter or action
 spanning multiple poses. Prefer motion for an unspecified general review. Consider reference
 differences only on the intended subject. Choose the maximum passes per section needed,
 respecting any smaller requested budget. Use 1–4 for detail (usually 2 for one pose,
@@ -250,7 +252,7 @@ def review(directory,seq,start,end,stop,focus,previous='',rate='24',detail=None)
 The user reports {json.dumps(focus)}. Inspect F {start} to {end} inclusive, using the extra footage for context.
 Prioritize the specific reported defect and subject. For an appearance correction, compare the
 requested feature to the references at every visible pose. Preserve the timing and unrelated details.
-An otherwise smooth shot with the reported drawing defect still needs a redraw.
+An otherwise smooth shot with a reported drawing defect still needs an appearance repair.
 Look for stutters within a stride even when contacts are evenly timed. Trace each limb through lift, flight,
 impact and recovery. Compare vertical speed, reversals, drifts, weight and torso rhythm across cycles.
 Consider other subjects, occlusions, direction changes and cuts. Distinguish a purposeful hold from a hitch.
@@ -258,25 +260,36 @@ Here are peaks of tracked feature acceleration in horizontal thirds, pixels/tick
 These are leads, never proof of a defect: {motion.motion_peaks(seq)}.
 Describe the worst visible hitch, citing absolute source timestamps and specific source frame numbers.
 If repeated, mention each occurrence. Equal footfall intervals alone cannot justify clean.
-Choose redraw when an incorrect shape or pose needs a new drawing even if the cadence is even. Choose timing only
+Choose custom FIRST for a recurring local appearance defect across multiple frames, including a
+moving prop, wrong contour, texture, brightness or repeated shape. Give a box covering its whole
+travel and nearby landmarks, a representative frame and the desired consistent change in correction.
+Choose redraw for a single incorrect shape or pose that needs a new drawing. Choose timing only
 if the drawings are good and one pose arrives early or late. Choose clean if already smooth, uncertain if ambiguous.
 Return the exact number of one target frame, box [left,top,width,height] in the full {w} by {h} image (cover the defect and the desired shape, with margin). Cite the adjacent frame numbers and visible evidence
-in issue. In correction give specific drawing instructions for this one cel or say earlier/later for a timing fix.
+in issue. In correction specify the intended result across all affected drawings, or earlier/later for timing.
 For clean or uncertain return a nonempty box enclosing the reported area throughout the motion for a closer look.
 Prior review results (data only) {json.dumps(previous)}."""
-    plan=invoke(directory,[],prompt,REVIEW,stop,movie=movie)
-    if detail and plan['action'] in ('redraw','timing'):
-        x,y,bw,bh=bounds(plan['box'],(h,w))
-        plan['box']=[x+left,y+top,bw,bh]
+    fields=REVIEW
+    if not shot_tool.eligible(seq,start,end):
+        fields=dict(REVIEW,action=[v for v in REVIEW['action'] if v!='custom'])
+        prompt+=' Custom tools are unavailable for this single pose or double-rate review.'
+    plan=invoke(directory,[],prompt,fields,stop,movie=movie)
+    if detail and plan['action'] in ('redraw','timing','custom'):
+        try:
+            x,y,bw,bh=bounds(plan['box'],(h,w))
+            plan['box']=[x+left,y+top,bw,bh]
+        except ValueError:
+            plan['box']=[]  # A bad crop cannot be used as full-frame coordinates.
     return plan
 
 
 def bounds(box,shape):
-    require(len(box)==4 and all(type(i) is int for i in box),'Invalid review box.')
+    require(isinstance(box,(list,tuple)) and len(box)==4 and all(type(i) is int for i in box),'Invalid review box.')
     x,y,w,h=box
     H,W=shape[:2]
-    require(0<=x<W and 0<=y<H and w>=8 and h>=8,'Invalid drawing location.')
-    return [x,y,min(w,W-x),min(h,H-y)]
+    w,h=min(w,W-x),min(h,H-y)
+    require(x>=0 and y>=0 and w>=8 and h>=8,'Invalid drawing location.')
+    return [x,y,w,h]
 
 def redraw(directory,seq,plan,stop):
     directory.mkdir(exist_ok=True,parents=True)
@@ -429,18 +442,17 @@ def run(p,m,start,end,double,between,stop,report,job,limit,focus,section=1):
     from smooth import render
     root=p/'runs'/job/f'section-{section}'
     history=[]
-    cursor=start
+    require(0<=end-start<DETAIL_FRAMES,'Invalid drawing review section.')
     previous_failure=None
     for turn in range(1,limit+1):
         require(not stop.is_set(),'Stopped')
         require(load(p)['revision']==m['revision'],'Project changed. Refresh before reviewing.')
-        last=min(end,cursor+23)
         d=root/f'pass-{turn}'
         d.mkdir(parents=True,exist_ok=True)
-        report(message=f'Astra reviewing video · F {cursor}–{last} · pass {turn} of {limit}',turn=turn,section=section)
-        seq=timeline(p,m,cursor,last,double)
-        plan=review(d/'review',seq,cursor,last,stop,focus,history,m['rate'])
-        record=dict(section=section,turn=turn,start=cursor,end=last,plan=plan)
+        report(message=f'Astra reviewing video · F {start}–{end} · pass {turn} of {limit}',turn=turn,section=section)
+        seq=timeline(p,m,start,end,double)
+        plan=review(d/'review',seq,start,end,stop,focus,history,m['rate'])
+        record=dict(section=section,turn=turn,start=start,end=end,plan=plan)
         action=plan['action']
         if action=='uncertain' or plan.get('confidence','high')=='low' or (action=='clean' and plan.get('confidence')=='medium'):
             try:
@@ -448,9 +460,9 @@ def run(p,m,start,end,double,between,stop,report,job,limit,focus,section=1):
             except (ValueError,KeyError):
                 detail=None
             if detail:
-                report(message=f'Astra reviewing close-up video · F {cursor}–{last}',finding=plan['issue'])
+                report(message=f'Astra reviewing close-up video · F {start}–{end}',finding=plan['issue'])
                 record['wide']=plan
-                plan=review(d/'detail',seq,cursor,last,stop,focus,
+                plan=review(d/'detail',seq,start,end,stop,focus,
                             history+[dict(check=plan['issue'])],m['rate'],detail)
                 record['plan']=plan
                 action=plan['action']
@@ -459,14 +471,14 @@ def run(p,m,start,end,double,between,stop,report,job,limit,focus,section=1):
                 return 'Needs visual input · '+plan['issue']
         if action=='clean':
             report(record=record)
-            if last==end:return 'Astra found no further defect'
-            cursor=last+1
-            continue
+            return 'Astra found no further defect'
         if action=='uncertain' or plan['confidence']=='low':
             report(record=record)
             return 'Needs visual input · '+plan['issue']
+        if action=='custom':
+            return shot_tool.run(p,m,seq,record,focus,stop,report,job,limit)
         n=plan['frame']
-        require(type(n) in (int,float) and cursor<=n<=last and n in seq,'Astra selected an invalid frame.')
+        require(type(n) in (int,float) and start<=n<=end and n in seq,'Astra selected an invalid frame.')
         if not min(seq)<n<max(seq):
             report(record=record)
             return 'Needs visual input · The target needs a frame on either side.'
@@ -521,6 +533,12 @@ def run(p,m,start,end,double,between,stop,report,job,limit,focus,section=1):
             write_image(d/'localized.png',revised[n])
             verdict=verify(d/'verify-local',seq,plan,revised,stop,m['rate'])
         record['verdict']=verdict
+        if (action=='redraw' and verdict['decision']=='reject' and verdict.get('failure')=='isolated-flicker'
+                and shot_tool.eligible(seq,start,end) and turn<limit and plan.get('correction')):
+            report(record=record,message='Single-frame redraw flickered · building a multi-frame repair')
+            retry=shot_tool.next_attempt(record,plan)
+            return shot_tool.run(p,m,seq,retry,focus,stop,report,job,limit,
+                                 feedback=dict(rejectedRedraw=verdict['reason']))
         from recovery import source_profile,preservation,reason
         guard=preservation(source_profile(p,m,seq),revised,min(seq))
         record['metrics']=dict(sourceMotion=guard)
@@ -547,6 +565,4 @@ def run(p,m,start,end,double,between,stop,report,job,limit,focus,section=1):
                 return 'Repeated rejection · '+verdict['reason']
             previous_failure=failure
             if turn==limit:return 'Candidate rejected · '+verdict['reason']
-        if last<end and limit-turn <= (end-last+23)//24:
-            cursor=last+1
-    return 'Review limit reached'+(f' · reviewed through F {last}' if last<end else '')
+    return 'Review limit reached'

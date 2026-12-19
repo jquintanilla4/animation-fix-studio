@@ -16,6 +16,15 @@ def distance(a,b):
     return float(cv.absdiff(a,b).mean())
 
 
+CUT_THRESHOLD = 38
+
+
+def peak_change(images):
+    """Largest adjacent-frame difference at the motion review resolution."""
+    thumbs = [cv.resize(im,(96,54)) for im in images]
+    return max((distance(a,b) for a,b in zip(thumbs,thumbs[1:])),default=0)
+
+
 def stride_clock(seq,box,a,b,landings,strength):
     """Monotone redistribution of action within each step, holding contacts fixed."""
     x,y,w,h=box

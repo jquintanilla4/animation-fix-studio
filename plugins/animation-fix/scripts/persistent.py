@@ -1,4 +1,5 @@
 """Bounded, on-device timing refinement. Each retained pass is independently reversible."""
+from collections import deque
 from datetime import datetime, timezone
 from threading import Event, Lock, Thread
 from uuid import uuid4
@@ -8,10 +9,12 @@ import cv2 as cv
 import numpy as np
 
 from studio import frames, load, require, small, store_edit, update, export
-from passes import MODEL, interpolator, ROUND_LIMIT, PERSISTENT_LIMIT
+from passes import DETAIL_FRAMES, MODEL, interpolator, ROUND_LIMIT, PERSISTENT_LIMIT
 from smooth import render
 
 TARGET = .135
+GAZE_CHECK_LABELS = {'frames':'Close-up frames','closeVideo':'Close-up playback',
+                     'fullFrames':'Full-shot frames','fullVideo':'Full-shot playback'}
 
 
 def section_limit(state,maximum,section):
@@ -92,23 +95,37 @@ def steps(m, start, end):
     return result
 
 
-def visual_ranges(m,start,end,mode,smooth):
+def writable_range(sections,index):
+    """Split overlapping motion anchors once between adjacent appearance repairs."""
+    plan,(a,b)=sections[index]
+    if index and sections[index-1][0]==plan:
+        a=(sections[index-1][1][1]+a)//2+1
+    if index+1<len(sections) and sections[index+1][0]==plan:
+        b=(b+sections[index+1][1][0])//2
+    return a,b
+
+
+def visual_capacity(m):
     capacity=140_000_000//(m['width']*m['height'])-4
     require(capacity>0,'This video exceeds the motion review memory limit.')
+    return capacity
+
+
+def visual_ranges(m,start,end,mode,smooth):
+    capacity=visual_capacity(m)
     if mode=='sequence':
         from sequence import review_ranges
         return review_ranges(start,end,min(64 if smooth else 128,capacity))
+    size=min(48 if mode=='gaze' else DETAIL_FRAMES,capacity)
     if mode=='gaze':
-        size=min(48,capacity)
         require(size>=2 and m['count']>=2,'Gaze tracking needs a clip with at least two frames.')
-        if start==end:return [(start,end)]
-        # Balance adjacent slices so no section consists of a single frame.
-        length=end-start+1
-        count=(length+size-1)//size
+    if start==end:return [(start,end)]
+    # Balance slices to avoid lone poses whenever capacity allows it.
+    length=end-start+1
+    count=(length+size-1)//size
+    if mode=='gaze':
         require(length>=2*count,'Insufficient memory for this gaze range.')
-        return [(start+i*length//count,start+(i+1)*length//count-1) for i in range(count)]
-    size=min(24,capacity)
-    return [(lo,min(end,lo+size-1)) for lo in range(start,end+1,size)]
+    return [(start+i*length//count,start+(i+1)*length//count-1) for i in range(count)]
 
 
 def improve(p, m, start, end, between, stop, report, job, limit=ROUND_LIMIT):
@@ -290,6 +307,7 @@ class Session:
         self.lock=Lock()
         self.stop=Event()
         self.state={'running':False}
+        self.activity=deque(maxlen=120)
         # Reopen the last finished video audit only for the exact saved revision.
         audits=sorted((p/'runs').glob('*.json'),key=lambda file:file.stat().st_mtime_ns)
         if audits:
@@ -303,9 +321,20 @@ class Session:
             except (ValueError,KeyError,OSError):
                 pass
 
+    def _log(self,text):
+        # Keep short-lived steps between polls. Only publish review summaries,
+        # never the CLI transcript, request or raw attempt data.
+        if not text or (self.activity and self.activity[-1]['text']==text):
+            return
+        number=self.activity[-1]['id']+1 if self.activity else 1
+        self.activity.append(dict(id=number,time=datetime.now(timezone.utc).isoformat(),text=text))
+
+    def _snapshot(self):
+        return dict(self.state,activity=list(self.activity))
+
     def status(self):
         with self.lock:
-            return dict(self.state)
+            return self._snapshot()
 
     def cancel(self,job):
         with self.lock:
@@ -313,26 +342,40 @@ class Session:
             self.stop.set()
             if self.state['running']:
                 self.state['message']='Stopping after the current frame…'
-            return dict(self.state)
+                self._log(self.state['message'])
+            return self._snapshot()
 
     def start(self,m,data,source='automatic'):
         start,end=data['start'],data['end']
-        ranges=steps(m,start,end)
         mode=data.get('mode','local')
         require(mode in {'local','astra','sequence','auto','gaze'},'Choose a review method.')
         require(MODEL.is_file() or (mode!='local' and not data.get('smooth')),'Local RIFE model missing.')
+        request=None
         if mode=='auto':
-            require('request' in m and not data.get('smooth'),'Automatic repair requires an uploaded clip.')
+            request=m.get('request')
+            if 'focus' in data:
+                # Feedback replaces the original note and marks for this job only.
+                request=dict(focus=data['focus'],ranges=[[start,end]],
+                             references=m.get('request',{}).get('references',[]))
+            require(request and not data.get('smooth'),'Automatic repair requires a native-rate request.')
         require(mode!='gaze' or (not data.get('smooth') and m['count']>=2),'Gaze tracking needs multiple source-rate frames.')
         persistent=data.get('persistent',False)
         require(type(persistent) is bool,'Invalid Persistent mode setting.')
         maximum=PERSISTENT_LIMIT if persistent and mode!='astra' else ROUND_LIMIT
         limit=data.get('limit',2 if mode=='astra' else maximum)
-        focus=m['request']['focus'] if mode=='auto' else data.get('focus','')
+        focus=request['focus'] if request else data.get('focus','')
         require(type(limit) is int and 1<=limit<=maximum,f'Use one to {maximum} visual passes.')
         require(isinstance(focus,str) and len(focus)<=400,'Review notes must fit in 400 characters.')
-        if mode in ('astra','sequence','gaze'):
-            ranges=visual_ranges(m,start,end,mode,data.get('smooth'))
+        if mode=='local':
+            ranges=steps(m,start,end)
+        else:
+            # Validate prior decisions without imposing the local timing model's
+            # memory budget on visual review. Auto sections follow planning.
+            ranges=intervals(m,start,end)
+            if mode=='auto':
+                visual_capacity(m)  # Reject unsupported clips before sending any planning sheets.
+            else:
+                ranges=visual_ranges(m,start,end,mode,data.get('smooth'))
         adjustment=data.get('adjustment')
         require(not adjustment or (mode=='gaze' and len(ranges)==1),'Select one gaze section.')
         with self.lock:
@@ -354,32 +397,44 @@ class Session:
             if adjustment:self.state['adjustment']=adjustment
             if base:self.state['baseTrial']=base
             if data.get('savedCut'):self.state['savedCut']=True
-            Thread(target=self.run,args=(m,ranges,bool(data.get('smooth'))),daemon=True).start()
-            return dict(self.state)
+            self.activity.clear()
+            self._log(self.state['message'])
+            self.state['created']=self.activity[0]['time']
+            Thread(target=self.run,args=(m,ranges,bool(data.get('smooth')),request),daemon=True).start()
+            return self._snapshot()
 
-    def run(self,m,ranges,smooth):
-        audit=dict(created=datetime.now(timezone.utc).isoformat(),initial=m['revision'],attempts=[])
+    def run(self,m,ranges,smooth,request):
+        audit=dict(initial=m['revision'],attempts=[])
         file=self.p/'runs'/(self.state['job']+'.json')
         def save():
             tmp=file.with_suffix('.tmp')
             tmp.write_text(json.dumps(audit,indent=2))
             tmp.replace(file)
         def report(record=None,kept=0,**fields):
-            if fields.get('running') is False:
-                audit.update(self.status(),**fields)
-                return
             with self.lock:
+                if fields.get('running') is False:
+                    audit.update(self.state,**fields)
+                    self._log(fields['message'])
+                    return
+                if fields.get('finding') and fields['finding']!=self.state.get('finding'):
+                    self._log(fields['finding'])
+                for key,check in fields.get('gazeChecks',{}).items():
+                    if check in ('passed','flagged','failed','cancelled') and check!=self.state.get('gazeChecks',{}).get(key):
+                        self._log(f'{GAZE_CHECK_LABELS.get(key,key)} · {check}')
                 self.state.update(fields)
                 self.state['kept']+=kept
                 if record:
                     audit['attempts'].append(record)
                     self.state['passes']+=1
                     if 'plan' in record:
-                        self.state['observations']=[*self.state['observations'],observation(record)]
+                        row=observation(record)
+                        self.state['observations']=[*self.state['observations'],row]
+                        self._log(f"Pass {row['turn']} · {row['outcome']} · {row['reason']}")
                         self.state['finding']=record['plan']['issue']
                         self.state['verdict']=record.get('verdict',{}).get('reason','')
                         if 'recheck' in record:
                             self.state['finding']=record['recheck']['issue']
+                            self._log(self.state['finding'])
                         for key in ('wide','plan','firstComparison','verdict','fullDrawingVerdict','recheck'):
                             proof=record.get(key,{}).get('video')
                             if proof:
@@ -388,18 +443,21 @@ class Session:
                         scene=record.get('verdict',{}).get('fullVideo',{}).get('video')
                         if scene:
                             self.state['samples']+=scene['samples']
+                self._log(fields.get('message'))
                 audit.update(self.state)
             if record:
                 save()
         try:
             file.parent.mkdir(exist_ok=True)
-            audit.update(self.status())
+            with self.lock:
+                audit.update(self.state)
             save()
-            self.work(m,ranges,smooth,audit,report)
+            self.work(m,ranges,smooth,audit,report,request)
             save()
             if audit['delivery']=='pending':
                 with self.lock:
                     self.state['message']='Queuing the chat report…'
+                    self._log(self.state['message'])
                 try:
                     audit['delivery']=self.notify(audit)
                 except Exception:
@@ -412,19 +470,21 @@ class Session:
                 self.state.update({k:v for k,v in audit.items() if k!='attempts'})
                 self.state['running']=False
 
-    def work(self,m,ranges,smooth,audit,report):
+    def work(self,m,ranges,smooth,audit,report,request):
         try:
             with self.render_lock:
-                if self.state['mode']=='auto':
+                if request:
                     import astra
-                    plans=astra.plan_repairs(self.p,m,self.p/'runs'/self.state['job']/'plan',self.stop,
+                    if request['focus'] or request['references']:
+                        report(message='Matching the repair request to the source frames…')
+                    plans=astra.plan_repairs(self.p,dict(m,request=request),self.p/'runs'/self.state['job']/'plan',self.stop,
                                              maximum=self.state['limit'])
                     require(not self.stop.is_set(),'Stopped')
                     require(load(self.p)['revision']==m['revision'],'Project changed. Review stopped.')
                     # Subdivide each requested interval independently. Never bridge the gaps.
                     sections=[(i,span) for i,plan in enumerate(plans) for span in
                               visual_ranges(m,plan['start'],plan['end'],plan['mode'],smooth)]
-                    report(ranges=plans,rangeIndex=0,sections=len(sections),message='Reading frames…')
+                    report(ranges=plans,rangeIndex=0,sections=len(sections))
                 else:
                     plans=[{key:self.state[key] for key in ('mode','start','end','limit')}]
                     sections=[(0,span) for span in ranges]
@@ -444,10 +504,16 @@ class Session:
                         if engine is not gaze and between is None and MODEL.is_file():
                             between=interpolator(MODEL)
                         focus=options.pop('instruction',self.state['focus'])
-                        report(**options,rangeIndex=i,section=section,message='Reading frames…')
+                        review={'sequence':'Motion','astra':'Drawing','gaze':'Gaze'}[options['mode']]
+                        span=f'frame {a}' if a==b else f'frames {a}–{b}'
+                        budget='one pass' if limit==1 else f'up to {limit} passes'
+                        report(**options,rangeIndex=i,section=section,message=f'{review} review for {span} · {budget}')
                         with astra.reference_material(self.p,m):
                             extra=({k:self.state[k] for k in ('adjustment','baseTrial','savedCut') if k in self.state}
                                    if engine is gaze else {})
+                            if engine is sequence and len(sections)>1:
+                                writable=writable_range(sections,section-1)
+                                if writable!=(a,b):extra['custom_range']=writable
                             reason=engine.run(self.p,m,a,b,smooth,between,self.stop,report,
                                               self.state['job'],limit,focus,section,**extra)
                         m=load(self.p)

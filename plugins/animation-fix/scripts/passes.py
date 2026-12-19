@@ -8,6 +8,7 @@ from studio import frames, load, require, small, store_edit, update
 from smooth import interpolator, model_path
 
 MODEL=model_path()
+DETAIL_FRAMES=24
 ROUND_LIMIT=4
 PERSISTENT_LIMIT=8
 
@@ -39,6 +40,10 @@ def request_pass(m,data):
             rf'{eye}\b.{{0,50}}\b{appearance}|{appearance}\b.{{0,50}}\b{eye})\b',
             note,re.I|re.S):
         mode='gaze'
+    elif not span['smooth'] and span['end']-span['start']>=DETAIL_FRAMES:
+        # The visual planner can distinguish a drawing request from a motion
+        # constraint. Keep the selected range fixed when choosing the engine.
+        mode='auto'
     if 'adjustment' in data:
         a=data['adjustment']
         require(not span['smooth'] and m['count']>=2 and isinstance(a,dict) and set(a)=={'job','turn','target','dx'}

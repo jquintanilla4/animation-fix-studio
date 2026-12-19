@@ -53,7 +53,7 @@ class LocalReleaseTests(unittest.TestCase):
                     self.assertTrue(manifest['requires_local_executor'])
                     self.assertLessEqual(len(manifest['interface']['defaultPrompt']), 3)
                     for item in ('run','runtime.sh','runtime.lock','runtime-intel.lock','skills/repair-animation/SKILL.md','scripts/iris.py','scripts/feedback.py',
-                                 'scripts/review.py','scripts/gaze.py','scripts/paired_gaze.py','scripts/blink.py','scripts/reflections.py',
+                                 'scripts/review.py','scripts/gaze.py','scripts/paired_gaze.py','scripts/blink.py','scripts/reflections.py','scripts/shot_tool.py',
                                  'ui/index.html','ui/new.html','ui/scrub.js','ui/selection.js'):
                         self.assertIn(prefix+item, names)
                     self.assertFalse(any('mcp.json' in n or 'chatgpt-ui/' in n or 'projects/' in n for n in names))

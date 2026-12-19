@@ -131,9 +131,14 @@
         <li>Repair<span id="sections"></span><div class="track"><i></i></div></li>
       </ol>
       <div class="line">
-        <div role="status" aria-atomic="true"><strong id="stage"></strong><p id="detail"></p></div>
+        <div>
+          <h2 id="activityTitle">Activity log</h2>
+          <span id="elapsed" role="timer" aria-label="Elapsed time"></span>
+          <p id="detail"></p>
+        </div>
         <button id="stop" type="button" hidden>Stop</button>
       </div>
+      <div id="activity" role="log" aria-labelledby="activityTitle" tabindex="0"></div>
     </section>
     <p id="status" role="status"></p>
     <footer>

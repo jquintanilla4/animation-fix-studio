@@ -222,8 +222,54 @@ window.addEventListener('pagehide', () => recognition?.abort());
 const processing = $('processing');
 const steps = [...$('steps').children];
 const countLabel = (n, unit) => n+' '+unit+(n === 1 ? '' : 's');
+const activity = $('activity');
+const clock = new Intl.DateTimeFormat(undefined,{hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+let timer, timerOrigin, lastMessage;
+let followLatest = true;
 
-function progress(step, title, detail = '') {
+// Keep the newest step in view unless the reader scrolls back through earlier passes.
+activity.onscroll = () => {
+  followLatest = activity.scrollHeight - activity.clientHeight - activity.scrollTop < 8;
+};
+window.addEventListener('resize', () => {
+  if (followLatest) activity.scrollTop = activity.scrollHeight;
+});
+
+function resetActivity() {
+  clearInterval(timer);
+  timer = timerOrigin = null;
+  lastMessage = '';
+  followLatest = true;
+  $('elapsed').textContent = '';
+  activity.replaceChildren();
+}
+
+function startTimer(time) {
+  timerOrigin = time.getTime();
+  const tick = () => {
+    const seconds = Math.max(0, Math.floor((Date.now() - time) / 1000));
+    $('elapsed').textContent = Math.floor(seconds / 60)+':'+String(seconds % 60).padStart(2,'0');
+  };
+  tick();
+  timer = setInterval(tick,1000);
+}
+
+function logStep(text, time = new Date()) {
+  if (!text || lastMessage === text) return;
+  lastMessage = text;
+  if (!timer) startTimer(time);
+  const row = document.createElement('div');
+  const stamp = document.createElement('time');
+  stamp.dateTime = time.toISOString();
+  stamp.textContent = clock.format(time);
+  const message = document.createElement('span');
+  message.textContent = text;
+  row.append(stamp,message);
+  activity.append(row);
+  if (followLatest) activity.scrollTop = activity.scrollHeight;
+}
+
+function progress(step, detail = '') {
   processing.hidden = false;
   $('stop').hidden = step !== 2;
   steps.forEach((item, i) => {
@@ -231,8 +277,6 @@ function progress(step, title, detail = '') {
     if (i === step) item.setAttribute('aria-current','step');
     else item.removeAttribute('aria-current');
   });
-  // Avoid repeating the same live announcement on every poll.
-  if ($('stage').textContent !== title) $('stage').textContent = title;
   if ($('detail').textContent !== detail) $('detail').textContent = detail;
 }
 
@@ -246,7 +290,8 @@ function upload(body, files) {
   $('sent').textContent = '0%';
   $('steps').style.setProperty('--sent','0%');
   $('frames').textContent = $('sections').textContent = '';
-  progress(0, 'Uploading '+total+' to the local project…', files.map(file => file.name).join(' · '));
+  progress(0, files.map(file => file.name).join(' · '));
+  logStep('Uploading '+total+' to the local project…');
   return new Promise((resolve, reject) => {
     // Upload events measure the request body. The server then scans the clip
     // and builds reference previews before it returns the project.
@@ -260,8 +305,8 @@ function upload(body, files) {
     };
     xhr.upload.onload = () => {
       $('sent').textContent = total;
-      progress(1, 'Checking frame timing'+(files.length > 1 ? ' and preparing references' : '')+'…',
-        total+' uploaded locally');
+      progress(1, total+' uploaded locally');
+      logStep('Checking frame timing'+(files.length > 1 ? ' and preparing references' : '')+'…');
     };
     xhr.onload = () => {
       if (xhr.status === 201 && xhr.response?.player) resolve(xhr.response);
@@ -294,6 +339,7 @@ $('request').onsubmit = async event => {
   $('player').pause();
   fieldset.disabled = true;
   statusText('');
+  resetActivity();
   try {
     const focus = promptBox.value.trim();
     const ranges = scrubber?.selectedRanges();
@@ -313,11 +359,13 @@ $('request').onsubmit = async event => {
       throw Error('This server cannot use the marked ranges. Open the latest Studio link to continue.');
     fileSummary(state);
     if (state.session.running) return follow(prepared.player, state.session, state.home);
-    progress(1, 'Starting the repair…', $('sent').textContent+' uploaded · '+$('frames').textContent+' ready');
+    progress(1, $('sent').textContent+' uploaded · '+$('frames').textContent+' ready');
+    logStep($('frames').textContent+' ready for review.');
     const job = await request(prepared.player+'repair', {revision:state.revision});
     follow(prepared.player, job, state.home);
   } catch (error) {
     processing.hidden = true;
+    resetActivity();
     statusText(error.message);
   } finally {
     fieldset.disabled = !processing.hidden;
@@ -325,23 +373,44 @@ $('request').onsubmit = async event => {
 };
 
 function follow(player, job, home) {
-  // The URL can resume polling after a refresh without repeating the upload or the repair.
-  history.replaceState(null,'',player+'new#processing');
   fieldset.disabled = true;
+  let lastId = 0;
+  function logUpdates(current) {
+    for (const entry of current.activity || []) {
+      if (entry.id <= lastId) continue;
+      logStep(entry.text, new Date(entry.time));
+      lastId = entry.id;
+    }
+    if (!current.activity?.length) logStep(current.message);
+  }
   $('stop').disabled = false;
   $('stop').onclick = async () => {
     $('stop').disabled = true;
     statusText('');
     try {
       const stopped = await request(player+'stop',{job:job.job});
-      if (stopped.running) $('stage').textContent = stopped.message;
+      if (stopped.running && stopped.job === job.job) logUpdates(stopped);
     } catch (error) {
       $('stop').disabled = false;
       statusText(error.message);
     }
   };
   function show(current) {
+    if (job.job !== current.job) {
+      resetActivity();
+      lastId = 0;
+      $('stop').disabled = false;
+    }
+    if (!lastId) {
+      // Keep upload time across a refresh. A different job starts its own clock.
+      const saved = history.state;
+      const origin = saved?.job === current.job ? saved?.timerOrigin : null;
+      if (!timer) startTimer(new Date(origin ?? current.created ?? Date.now()));
+      history.replaceState({job:current.job,timerOrigin},'',player+'new#processing');
+    }
+    logUpdates(current);
     if (!current.running) {
+      clearInterval(timer);
       if (current.message === 'Stopped' || current.message?.startsWith('Review stopped.')) {
         history.replaceState(null,'',home);
         fieldset.disabled = false;
@@ -352,13 +421,14 @@ function follow(player, job, home) {
         return;
       }
       $('sections').textContent = current.kept ? 'Complete' : 'No new edits';
-      progress(3, 'Opening the comparison…', current.message);
+      progress(3, current.message);
+      logStep('Opening the comparison…');
       location.replace(player);
       return;
     }
     job = current;
     if (current.mode === 'auto') {
-      progress(1, current.message, $('sent').textContent+' uploaded · '+$('frames').textContent+' ready');
+      progress(1, $('sent').textContent+' uploaded · '+$('frames').textContent+' ready');
       $('stop').hidden = false;
       setTimeout(poll,1000);
       return;
@@ -370,14 +440,16 @@ function follow(player, job, home) {
     const detail = current.passes
       ? current.passes+(current.passes === 1 ? ' pass' : ' passes')+' completed · '+countLabel(current.kept,'edit')+' kept'
       : ({local:'Local timing', astra:'Checking individual drawings', sequence:'Checking motion', gaze:'Tracking gaze'})[current.mode];
-    progress(2, current.message, range+' · '+detail);
+    progress(2, range+' · '+detail);
     setTimeout(poll,1000);
   }
   async function poll() {
     try {
-      show(await request(player+'progress'));
+      const current = await request(player+'progress');
+      if ($('status').textContent === 'Reconnecting to the repair…') statusText('');
+      show(current);
     } catch {
-      $('stage').textContent = 'Reconnecting to the repair…';
+      statusText('Reconnecting to the repair…');
       setTimeout(poll,2500);
     }
   }

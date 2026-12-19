@@ -136,7 +136,7 @@ class VideoReview(unittest.TestCase):
                 while session.status()['running'] and time.monotonic()<deadline:
                     time.sleep(.02)
                 self.assertEqual([c.args[2:4] for c in run.call_args_list],
-                                 [(1,24),(25,48),(49,72),(73,96),(97,120),(121,121)])
+                                 [(1,20),(21,40),(41,60),(61,80),(81,100),(101,121)])
                 self.assertEqual(session.status()['output'],'finished.mp4')
                 self.assertEqual(len(session.status()['flags']),1)
 

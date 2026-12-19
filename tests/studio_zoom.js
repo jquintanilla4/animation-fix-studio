@@ -26,9 +26,11 @@ const options = html.split('id="zoomLevel"')[1].split('</select>')[0];
 document.getElementById('zoomLevel').options =
   Array.from(options.matchAll(/value="([^"]+)"/g),m=>({value:m[1]}));
 const viewport = vm.runInNewContext(js.slice(0,js.lastIndexOf('init().catch'))+`
-  project={width:1000,height:500};
+  project={width:1000,height:500,count:50,fps:24};
+  video.pause=()=>{};
   canvases.forEach(bindPan);
-  ({setZoom,region,showGazeChecks,follow(){selected={box:[225,100,150,80]};setZoom('auto')}})
+  ({setZoom,region,showGazeChecks,follow(){selected={box:[225,100,150,80]};setZoom('auto')},
+    pose(e,p){saving=true;select(e,p);setZoom('auto')}})
 `,{document});
 const rect = ()=>Array.from(viewport.region());
 const event = (x,y)=>({clientX:x,clientY:y,pointerId:1,button:0,preventDefault(){}});
@@ -52,6 +54,13 @@ const before=rect();
 drag(panes[1],10,0);
 assert.equal(rect()[2],before[2]);
 assert.ok(rect()[0]<before[0]);
+const tracked={id:'new',checks:{plan:{action:'custom',frame:8},
+  metrics:{track:{8:{box:[790,90,20,20]}}}}};
+viewport.pose(tracked,{frame:8,box:[790,90,20,20]});
+assert.deepEqual(rect(),[737.5,68.75,125,62.5]);
+viewport.pose(tracked,{frame:3,box:[50,50,100,50]});
+assert.deepEqual(rect(),[37.5,43.75,125,62.5]);
+assert.equal(document.getElementById('seek').value,3);
 const panel=document.getElementById('gazeChecks');
 const waiting={frames:'waiting',closeVideo:'waiting',fullFrames:'waiting',fullVideo:'waiting'};
 viewport.showGazeChecks(waiting,true);
@@ -276,3 +285,29 @@ async function checkPreviews(){
   console.log('Live pass selection, feedback, review badges, pinning and stale preview cancellation OK');
 }
 checkReviewRanges().then(checkPreviews).catch(err=>{console.error(err);process.exitCode=1});
+
+// A refresh should keep the upload time even after the oldest activity expires.
+function checkElapsedTime(){
+  const source=fs.readFileSync(path.join(root,'ui/new.js'),'utf8');
+  const code=source.slice(source.indexOf('const processing ='),source.indexOf('function upload('))+
+    source.slice(source.indexOf('function follow('),source.indexOf('if (location.hash'));
+  const history={replaceState(state){this.state=state}};
+  const now=Date.parse('2026-01-01T10:00:00Z');
+  const $=id=>document.getElementById(id);
+  const load=()=>vm.runInNewContext(code+'\n({follow,logStep})',{
+    document,$,fieldset:{},window:{addEventListener(){}},history,
+    Date:class extends Date {static now(){return now}},
+    clearInterval(){},setInterval(){return 1},setTimeout(){}
+  });
+  const job={job:'a',running:true,mode:'sequence',start:1,end:25,created:new Date(now-120000).toISOString(),
+    activity:[{id:130,time:new Date(now-10000).toISOString(),text:'Checking motion'}]};
+  const first=load();
+  first.logStep('Uploading',new Date(now-165000));
+  first.follow('/',job,'/');
+  assert.equal($('elapsed').textContent,'2:45');
+  load().follow('/',job,'/');
+  assert.equal($('elapsed').textContent,'2:45');
+  load().follow('/',{...job,job:'b'},'/');
+  assert.equal($('elapsed').textContent,'2:00');
+}
+checkElapsedTime();

@@ -100,6 +100,53 @@ class FeedbackTests(unittest.TestCase):
             for field,value in plan.items():
                 self.assertEqual(session.status()[field],value)
 
+    def test_live_activity_captures_steps_between_polls_and_resets_per_job(self):
+        session=persistent.Session(self.p,Lock())
+        ready,release=Event(),Event()
+        def review_eyes(*args):
+            report=args[7]
+            for i in range(125):
+                report(message=f'Tracking frame {i}')
+            report(message='Locating both eyes…')
+            report(message='Locating both eyes…')
+            report(finding='Left iris drifts.')
+            report(gazeChecks=dict(frames='passed',fullVideo='running'))
+            report(gazeChecks=dict(frames='passed',fullVideo='flagged'))
+            report(record=dict(turn=1,plan=dict(issue='Left iris drifts.'),
+                               verdict=dict(reason='Glance still jumps.'),private='raw attempt'))
+            ready.set()
+            release.wait(5)
+            return 'Needs review'
+        with patch('gaze.run',side_effect=review_eyes),patch.object(persistent,'export',return_value=self.p/'done.mp4'):
+            data=dict(self.data,mode='gaze')
+            first=session.start(self.m,data,'player')
+            try:
+                self.assertTrue(ready.wait(3))
+                live=session.status()
+                self.assertTrue(live['running'])
+                rows=live['activity']
+                self.assertEqual(len(rows),120)
+                self.assertGreater(rows[0]['id'],1)
+                self.assertEqual(live['created'],first['activity'][0]['time'])
+                self.assertEqual([row['id'] for row in rows],list(range(rows[0]['id'],rows[0]['id']+120)))
+                self.assertEqual([row['text'] for row in rows][-5:],[
+                    'Locating both eyes…','Left iris drifts.','Close-up frames · passed',
+                    'Full-shot playback · flagged','Pass 1 · Rejected · Glance still jumps.'])
+                self.assertEqual(len(first['activity']),1)
+                self.assertEqual(session.status()['activity'],rows)
+                self.assertNotIn(data['focus'],str(rows))
+                self.assertNotIn('raw attempt',str(rows))
+                self.assertIn('Stopping',session.cancel(first['job'])['activity'][-1]['text'])
+            finally:
+                release.set()
+                self.finish(session.status)
+            second=session.start(self.m,data,'player')
+            self.finish(session.status)
+            self.assertEqual([row['id'] for row in second['activity']],[1])
+            self.assertNotIn('Stopping',str(session.status()['activity']))
+            audit=json.loads((self.p/'runs'/(second['job']+'.json')).read_text())
+            self.assertNotIn('activity',audit)
+
     def test_range_jobs_skip_gaps_and_export_once(self):
         self.m['request']=dict(focus='',references=[],ranges=[[9,9],[63,84],[111,112]])
         studio.save(self.p,self.m)
@@ -195,7 +242,7 @@ class FeedbackTests(unittest.TestCase):
             session.start(self.m,dict(mode='astra',start=1,end=121))
             self.finish(session.status)
             self.assertEqual(pose.call_count,4)
-            self.assertEqual([(f['start'],f['end']) for f in session.status()['flags']],[(97,120),(121,121)])
+            self.assertEqual([(f['start'],f['end']) for f in session.status()['flags']],[(81,100),(101,121)])
             self.assertIn('Not reviewed',session.status()['flags'][0]['reason'])
 
     def test_auto_cli_requires_explicit_opt_in_before_scanning(self):

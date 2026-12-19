@@ -355,7 +355,7 @@ class Repairs(unittest.TestCase):
             m={'revision':'v2','count':121}
             note='The foot jumps at 2.5 s.'
             result=passes.request_pass(m,dict(start=48,end=74,note=note))
-            self.assertEqual(result,dict(start=48,end=74,revision='v2',mode='sequence',smooth=False,focus=note))
+            self.assertEqual(result,dict(start=48,end=74,revision='v2',mode='auto',smooth=False,focus=note))
             self.assertEqual(passes.request_pass(m,dict(start=48,end=48,note=note))['mode'],'astra')
             for a,b,text in [(74,48,note),(1,122,note),(1,1,'  '),(True,2,note)]:
                 with self.assertRaises(ValueError):

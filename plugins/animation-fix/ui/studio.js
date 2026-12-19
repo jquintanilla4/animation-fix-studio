@@ -100,12 +100,20 @@ function region(){
   // Keep both eyes visible through a head turn, bridging closed lids only for the camera.
   const checks=selected.checks;
   const track=checks?.metrics?.track || checks?.track;
-  if(track && (checks.plan?.action==='gaze' || checks.reference)){
+  const custom=checks?.plan?.action==='custom';
+  if(track && (custom || checks.plan?.action==='gaze' || checks.reference)){
     const keys=Object.keys(track).map(Number);
     const first=keys.findLast(n=>n<=current) ?? keys[0];
     const last=keys.find(n=>n>=current) ?? keys.at(-1);
     const t=last===first?0:(current-first)/(last-first);
     const [left,top,width,height]=track[first].box.map((v,i)=>v+(track[last].box[i]-v)*t);
+    if(custom){
+      // Follow the changed area with a constant zoom as its silhouette turns.
+      const k=Math.min(1,Math.max(1/8,...keys.map(n=>Math.max(
+        3*track[n].box[2]/w,3*track[n].box[3]/h))));
+      return [Math.max(0,Math.min(w-w*k,left+width/2-w*k/2)),
+              Math.max(0,Math.min(h-h*k,top+height/2-h*k/2)),w*k,h*k];
+    }
     const side=checks.reference==='screen-right' || checks.plan?.target==='screen-left'?1:-1;
     const both=checks.plan?.target==='both';
     const cx=left+width*(both ? .5 : .5+side*.85),cy=top+height/2;
@@ -226,11 +234,12 @@ function toggle(){
   else if(current>=project.count)seek(1);
   video.play().catch(err=>message(err.message));
 }
-function select(e){
-  selected=e;
+function select(e,pose){
+  // Historical chips have a fixed box. Only the current repair owns the track.
+  selected=pose && pose.frame!==e.checks?.plan?.frame ? {id:e.id,box:pose.box} : e;
   if(!saving)useEdit(e);
   all('[data-edit]').forEach(el=>el.classList.toggle('chosen',el.dataset.edit===e.id));
-  seek(mid(e));
+  seek(pose?.frame ?? mid(e));
 }
 function render(){
   const {edits,count,fps}=project;
@@ -313,9 +322,8 @@ function render(){
           event.stopPropagation();
           if(saving)return;
           if(pose.frame%1 && !project.smooth){message('Render double rate to inspect the in-between cel.');return}
-          select({...e,box:pose.box});
+          select(e,pose);
           if(pose.frame%1 && !smooth)playback(true,pose.frame);
-          else seek(pose.frame);
           message(pose.issue+' '+pose.note);
         };
       }

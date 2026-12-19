@@ -3,6 +3,7 @@ import json
 import cv2 as cv
 import numpy as np
 import astra
+import shot_tool
 import cadence
 import tempo
 import recovery
@@ -14,7 +15,7 @@ import coat
 import refinement
 from studio import require, load, frames, write_image, update, store_edit
 from smooth import midpoint_key, render
-from trajectory import candidate, distance
+from trajectory import CUT_THRESHOLD, candidate, peak_change
 
 PLAN=dict(frontalRun="boolean",repeat='array',target='integer',repairBox='array',correction='string',exchange='array',landings='array',compression='boolean',issue='string',motion='string',contacts='string',box='array',rebuild='array',
           action=['rebuild','smooth','cadence','clean','intentional','uncertain'],confidence=['high','medium','low'])
@@ -41,14 +42,19 @@ def framing(seq):
     return [x,y,x2-x,y2-y]
 
 
-def inspect(directory,seq,m,a,b,focus,stop,other=None,history=None):
-    x,y,w,h=framing(seq)
+def inspect(directory,seq,m,a,b,focus,stop,other=None,history=None,*,custom_range=None):
+    # A stationary feature may be outside the moving subject's crop.
+    full_frame=shot_tool.eligible(seq,a,b)
+    if full_frame:
+        h,w=seq[a].shape[:2]
+        x=y=0
+    else:
+        x,y,w,h=framing(seq)
     def crop(items):
         return {n:f[y:y+h,x:x+w] for n,f in items.items()}
     movie=motion.clip(directory,crop(seq),m['rate'],crop(other) if other else None)
-    if other is not None and history and (history.get('projection') or history.get('halo') or history.get('coatSpans')):
-        # Two runners share one video. Increase the sample resolution so
-        # swings of a few pixels can be compared at the original cadence.
+    if full_frame or (other is not None and history and (history.get('projection') or history.get('halo') or history.get('coatSpans'))):
+        # Preserve small contours and short swings in the wider view.
         movie['pixelBudget']=76000
     playback=None
     if other is not None:
@@ -103,12 +109,23 @@ Include arms and torso if their rhythm is involved. Don't single out one drawing
                 supplements+=astra.sheets(directory,samples,[x,y,w,h],band,5,252)
         if supplements:
             prompt+=' Supplemental reference sheets magnify automatically detected motion changes. Verify which are natural in the full timed video before proposing a repair.'
-        plan=astra.invoke(directory,supplements,prompt,PLAN,stop,movie=movie)
+        fields=PLAN
+        lo,hi=custom_range or (a,b)
+        if full_frame and lo<hi:
+            fields=dict(PLAN,action=[*PLAN['action'],'custom'])
+            prompt+=f"""
+For an appearance request or a recurring local drawing defect across several frames,
+even with smooth motion, choose custom. Examples include a prop contour, inconsistent
+texture or a light flicker. Set target to a representative affected frame, box to cover
+the feature's travel and landmarks, and correction to the desired change. Do not use
+custom for timing, anatomy reconstruction, gaze, or shots spanning a cut. For custom only,
+target and repair F{lo}–F{hi} inclusive. Treat overlap outside this range as context."""
+        plan=astra.invoke(directory,supplements,prompt,fields,stop,movie=movie)
         try:
             u,v,bw,bh=astra.bounds(plan['box'],(h,w))
             plan['box']=[x+u,y+v,bw,bh]
         except ValueError:
-            plan['box']=[x,y,w,h]
+            plan['box']=[] if plan['action']=='custom' else [x,y,w,h]
         try:
             u,v,bw,bh=astra.bounds(plan['repairBox'],(h,w))
             plan['repairBox']=[x+u,y+v,bw,bh]
@@ -262,7 +279,7 @@ def commit(p,m,a,b,seq,result,plan,verdict,job,turn,stop,metrics,proposal=False,
     require(proposal or basis,'Sequence approval required.')
     edge=plan.get('stride',{}).get('edge')
     outline=plan.get('action')=='halo'
-    inclusive=outline or plan.get('action')=='gaze'
+    inclusive=outline or plan.get('action') in ('gaze','custom')
     changes=[n for n in seq if (a<n<b or (inclusive and a<=n<=b) or (edge=='opening' and n==a==1) or
             (edge=='ending' and n==b==m['count'])) and not np.array_equal(seq[n],result[n])]
     require(all(n in changes or np.array_equal(seq[n],result[n]) for n in seq),'Unexpected change outside the repair.')
@@ -341,7 +358,7 @@ def drive_plan(plan,seq,m,a,b):
                 issue=f"Steady footfalls, but the legs cover less of the screen near F {dip['frame']} as the runner faces forward.")
 
 
-def run(p,m,a,b,double,between,stop,report,job,limit,focus,section=1):
+def run(p,m,a,b,double,between,stop,report,job,limit,focus,section=1,*,custom_range=None):
     from passes import MODEL
     root=p/'runs'/job/f'section-{section}'
     require(not stop.is_set(),'Stopped')
@@ -355,6 +372,33 @@ def run(p,m,a,b,double,between,stop,report,job,limit,focus,section=1):
         matching=((k,f) for k,f in originals if a<=k<=b and
                   (existing or not np.array_equal(seq[k],candidate[k])))
         return halo.clean(matching,candidate,stop,guided)
+
+    def recheck(current,row,count):
+        report(message='Rendering accepted sequence…',revision=current['revision'])
+        try:
+            require(not stop.is_set(),'Stopped')
+            if double:render(p,current,MODEL,cancel=stop.is_set)
+            updated=astra.timeline(p,current,a,b,double)
+            report(message='Astra rechecking the full updated sequence…')
+            folder=root/f"pass-{row['turn']}"/'recheck'
+            row['recheck']=inspect(folder,updated,current,a,b,focus,stop,custom_range=custom_range)
+            return updated,row['recheck']
+        finally:
+            report(record=row,kept=count)
+
+    def appearance_outcome(fresh):
+        # An appearance-only cleanup must not silently start retiming.
+        if fresh['action'] in ('clean','intentional') and fresh['confidence']=='high':
+            return 'Astra found no further defect'
+        return 'Needs visual input · '+fresh['issue']
+
+    def custom(record):
+        lo,hi=custom_range or (a,b)
+        record=dict(record,start=lo,end=hi)
+        def accepted(current,row,count):
+            _,fresh=recheck(current,row,count)
+            return appearance_outcome(fresh)
+        return shot_tool.run(p,m,seq,record,focus,stop,report,job,limit,on_accept=accepted)
 
     outline,spill=(cleanup(seq,True) if m.get('edits') else (seq,[]))
     fabric=[]
@@ -370,7 +414,10 @@ def run(p,m,a,b,double,between,stop,report,job,limit,focus,section=1):
     guidance=dict(nativeFrameChanges=hints,sourceMotion=current)
     if event:guidance.update(tempo.brief(event))
     if not current['safe']:report(message=recovery.reason(current),finding=recovery.reason(current))
-    plan=inspect(root/'initial',seq,m,a,b,focus,stop,history=guidance)
+    plan=inspect(root/'initial',seq,m,a,b,focus,stop,history=guidance,custom_range=custom_range)
+    if plan['action']=='custom':
+        first=dict(section=section,turn=1,start=a,end=b,plan=plan)
+        return custom(first)
     # A simultaneous arm check, leg spike and abnormally long step justify
     # testing a repeated contact even when the foot is hidden at the crossing.
     if not plan.get('repeat') and plan.get('exchange') and plan['action'] in ('smooth','rebuild'):
@@ -421,11 +468,11 @@ def run(p,m,a,b,double,between,stop,report,job,limit,focus,section=1):
     if plan['action'] in ('clean','uncertain','intentional') or plan['confidence']=='low':
         report(record=first)
         return 'Needs visual input · '+plan['issue']
-    diffs=[distance(cv.resize(u,(96,54)),cv.resize(v,(96,54))) for u,v in zip(seq.values(),list(seq.values())[1:])]
-    if any(d>38 for d in diffs):
+    peak=peak_change(seq.values())
+    if peak>CUT_THRESHOLD:
         report(record=first)
         return 'Possible cut · review each shot separately'
-    if max(diffs)<.4 and not (spill or fabric or spans):
+    if peak<.4 and not (spill or fabric or spans):
         report(record=first)
         return 'No visible movement'
     stalls=0
@@ -743,20 +790,13 @@ def run(p,m,a,b,double,between,stop,report,job,limit,focus,section=1):
             kept+=1
             stalls=0
             attempted.intersection_update({'redraw','stride'})
-            report(message='Rendering accepted sequence…',revision=m['revision'])
-            try:
-                if double:render(p,m,MODEL,cancel=stop.is_set)
-                seq=astra.timeline(p,m,a,b,double)
-                report(message='Astra rechecking the full updated sequence…')
-                fresh=inspect(d/'recheck',seq,m,a,b,focus,stop)
-                record['recheck']=fresh
-            finally:
-                report(record=record,kept=count)
+            seq,fresh=recheck(m,record,count)
+            if fresh['action']=='custom':
+                if turn==limit or fresh['confidence']=='low':
+                    return 'Needs visual input · '+fresh['issue']
+                return custom(shot_tool.next_attempt(record,fresh))
             if approach=='halo':
-                # Do not turn an appearance-only cleanup into a timing pass.
-                if fresh['action'] in ('clean','intentional') and fresh['confidence']=='high':
-                    return 'Astra found no further defect'
-                return 'Needs visual input · '+fresh['issue']
+                return appearance_outcome(fresh)
             if 'projection' not in metrics:
                 fresh=drive_plan(fresh,seq,m,a,b)
             if fresh['action'] in ('clean','intentional') and fresh['confidence']=='high':

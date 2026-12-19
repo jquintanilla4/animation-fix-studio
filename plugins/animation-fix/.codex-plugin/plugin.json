@@ -1,6 +1,6 @@
 {
   "name": "animation-fix",
-  "version": "0.30.18",
+  "version": "0.31.0",
   "description": "Repair animation in a local ChatGPT desktop conversation and review it in a private player on your computer.",
   "skills": "./skills/",
   "requires_local_executor": true,
